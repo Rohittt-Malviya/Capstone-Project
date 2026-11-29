@@ -1,0 +1,81 @@
+name: Deploy to Azure Container Apps
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    if: ${{ vars.AZURE_CONTAINER_REGISTRY != '' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Resolve registry
+        id: registry
+        env:
+          ACR_NAME: ${{ vars.AZURE_CONTAINER_REGISTRY }}
+        run: |
+          az acr login --name "$ACR_NAME"
+          echo "server=$(az acr show --name "$ACR_NAME" --query loginServer --output tsv)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.server
+          push: true
+          tags: ${{ steps.registry.outputs.server }}/xyz-events-api:${{ github.sha }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.client
+          push: true
+          tags: ${{ steps.registry.outputs.server }}/xyz-events-web:${{ github.sha }}
+      - name: Deploy API
+        env:
+          IMAGE: ${{ steps.registry.outputs.server }}/xyz-events-api:${{ github.sha }}
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          APP_NAME: ${{ vars.AZURE_API_CONTAINER_APP }}
+          CLIENT_ORIGIN: ${{ vars.CLIENT_ORIGIN }}
+          ADMIN_NAME: ${{ vars.ADMIN_NAME }}
+          ADMIN_EMAIL: ${{ vars.ADMIN_EMAIL }}
+        run: |
+          az containerapp update \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$APP_NAME" \
+            --image "$IMAGE" \
+            --set-env-vars \
+              "DATABASE_URL=secretref:database-url" \
+              "JWT_SECRET=secretref:jwt-secret" \
+              "ADMIN_PASSWORD=secretref:admin-password" \
+              "ADMIN_NAME=$ADMIN_NAME" \
+              "ADMIN_EMAIL=$ADMIN_EMAIL" \
+              "CLIENT_ORIGIN=$CLIENT_ORIGIN" \
+              "NODE_ENV=production" \
+              "PORT=4000"
+      - name: Deploy web
+        env:
+          IMAGE: ${{ steps.registry.outputs.server }}/xyz-events-web:${{ github.sha }}
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          APP_NAME: ${{ vars.AZURE_WEB_CONTAINER_APP }}
+          API_UPSTREAM: ${{ vars.AZURE_API_UPSTREAM }}
+        run: |
+          az containerapp update \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$APP_NAME" \
+            --image "$IMAGE" \
+            --set-env-vars "API_UPSTREAM=$API_UPSTREAM"

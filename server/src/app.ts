@@ -1,0 +1,437 @@
+import bcrypt from "bcryptjs";
+import cookie from "cookie";
+import cors from "cors";
+import express from "express";
+import rateLimit from "express-rate-limit";
+import helmet from "helmet";
+import jwt from "jsonwebtoken";
+import { z } from "zod";
+import { config } from "./config.js";
+import { pool } from "./db/pool.js";
+import { HttpError } from "./errors.js";
+import { authenticate, allowRoles } from "./middleware/auth.js";
+import { errorHandler } from "./middleware/errors.js";
+import { eventSchema, idSchema, loginSchema, registrationSchema } from "./validation.js";
+import type { AuthUser } from "./types.js";
+
+const app = express();
+const asyncRoute = (handler: express.RequestHandler): express.RequestHandler => (req, res, next) => {
+  Promise.resolve(handler(req, res, next)).catch(next);
+};
+const authCookie = "xyz_refresh";
+
+app.use(helmet());
+app.use(cors({ origin: config.CLIENT_ORIGIN, credentials: true }));
+app.use(express.json({ limit: "100kb" }));
+
+function issueTokens(user: AuthUser) {
+  const accessToken = jwt.sign(
+    { name: user.name, email: user.email, role: user.role, tokenType: "access" },
+    config.JWT_SECRET,
+    { subject: user.id, expiresIn: config.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] }
+  );
+  const refreshToken = jwt.sign(
+    { name: user.name, email: user.email, role: user.role, tokenType: "refresh" },
+    config.JWT_SECRET,
+    { subject: user.id, expiresIn: "7d" }
+  );
+  return { accessToken, refreshToken };
+}
+
+function setRefreshCookie(res: express.Response, token: string) {
+  res.setHeader("Set-Cookie", cookie.serialize(authCookie, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: "/api/auth",
+    maxAge: 7 * 24 * 60 * 60
+  }));
+}
+
+function clearRefreshCookie(res: express.Response) {
+  res.setHeader("Set-Cookie", cookie.serialize(authCookie, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: "/api/auth",
+    maxAge: 0
+  }));
+}
+
+function parseRefreshToken(req: express.Request) {
+  const rawCookie = req.headers.cookie;
+  const token = rawCookie ? cookie.parse(rawCookie)[authCookie] : undefined;
+  if (!token) throw new HttpError(401, "Refresh session required");
+  return token;
+}
+
+function eventValues(event: z.infer<typeof eventSchema>) {
+  return [event.title, event.description, event.venue, event.startsAt, event.endsAt, event.capacity];
+}
+
+function csvCell(value: unknown) {
+  const raw = value == null ? "" : String(value);
+  const text = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+function sendCsv(res: express.Response, filename: string, columns: string[], rows: Record<string, unknown>[]) {
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.send([
+    columns.map(csvCell).join(","),
+    ...rows.map((row) => columns.map((column) => csvCell(row[column])).join(","))
+  ].join("\r\n"));
+}
+
+const adminReportQuery = `
+  SELECT e.id AS event_id, e.title, e.status, e.capacity, e.seats_available,
+         COUNT(r.id) FILTER (WHERE r.status = 'BOOKED')::int AS active_registrations,
+         COUNT(r.id) FILTER (WHERE r.status = 'CANCELLED')::int AS cancellations,
+         CASE WHEN e.capacity = 0 THEN 0
+              ELSE ROUND(100.0 * (e.capacity - e.seats_available) / e.capacity, 2)
+         END AS utilisation_percent
+  FROM events e LEFT JOIN registrations r ON r.event_id = e.id
+  GROUP BY e.id ORDER BY e.starts_at DESC`;
+
+async function ownedEvent(eventId: number, user: AuthUser) {
+  const result = await pool.query("SELECT * FROM events WHERE id = $1", [eventId]);
+  const event = result.rows[0];
+  if (!event) throw new HttpError(404, "Event not found");
+  if (user.role !== "SUPER_ADMIN" && event.organiser_id !== user.id) {
+    throw new HttpError(403, "You can only manage events you created");
+  }
+  return event;
+}
+
+app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+
+app.post("/api/auth/register", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), asyncRoute(async (req, res) => {
+  const input = registrationSchema.parse(req.body);
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  try {
+    const result = await pool.query(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ($1, lower($2), $3, 'PARTICIPANT')
+       RETURNING id, name, email, role`,
+      [input.name, input.email, passwordHash]
+    );
+    res.status(201).json({ user: result.rows[0] });
+  } catch (error) {
+    if ((error as { code?: string }).code === "23505") throw new HttpError(409, "An account with this email already exists");
+    throw error;
+  }
+}));
+
+app.post("/api/auth/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), asyncRoute(async (req, res) => {
+  const input = loginSchema.parse(req.body);
+  const result = await pool.query(
+    "SELECT id, name, email, role, password_hash FROM users WHERE email = lower($1)",
+    [input.email]
+  );
+  const user = result.rows[0];
+  if (!user || !(await bcrypt.compare(input.password, user.password_hash))) {
+    throw new HttpError(401, "Email or password is incorrect");
+  }
+  const publicUser: AuthUser = { id: String(user.id), name: user.name, email: user.email, role: user.role };
+  const tokens = issueTokens(publicUser);
+  setRefreshCookie(res, tokens.refreshToken);
+  res.json({ accessToken: tokens.accessToken, user: publicUser });
+}));
+
+app.post("/api/auth/refresh", asyncRoute(async (req, res) => {
+  let claims: jwt.JwtPayload;
+  try {
+    const verified = jwt.verify(parseRefreshToken(req), config.JWT_SECRET);
+    if (typeof verified === "string" || verified.tokenType !== "refresh" || !verified.sub) throw new Error("Invalid token");
+    claims = verified;
+  } catch {
+    throw new HttpError(401, "Invalid or expired refresh session");
+  }
+
+  const result = await pool.query("SELECT id, name, email, role FROM users WHERE id = $1", [claims.sub]);
+  const user = result.rows[0];
+  if (!user) throw new HttpError(401, "User no longer exists");
+  const publicUser: AuthUser = { id: String(user.id), name: user.name, email: user.email, role: user.role };
+  const tokens = issueTokens(publicUser);
+  setRefreshCookie(res, tokens.refreshToken);
+  res.json({ accessToken: tokens.accessToken, user: publicUser });
+}));
+
+app.post("/api/auth/logout", (_req, res) => {
+  clearRefreshCookie(res);
+  res.status(204).end();
+});
+
+app.get("/api/auth/me", authenticate, (req, res) => res.json({ user: req.user }));
+
+app.post("/api/admin/organisers", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const input = registrationSchema.parse(req.body);
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  try {
+    const result = await pool.query(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ($1, lower($2), $3, 'ORGANISER')
+       RETURNING id, name, email, role`,
+      [input.name, input.email, passwordHash]
+    );
+    res.status(201).json({ user: result.rows[0] });
+  } catch (error) {
+    if ((error as { code?: string }).code === "23505") throw new HttpError(409, "An account with this email already exists");
+    throw error;
+  }
+}));
+
+app.get("/api/events", asyncRoute(async (req, res) => {
+  const query = z.object({
+    search: z.string().trim().max(100).optional(),
+    from: z.string().datetime().optional(),
+    to: z.string().datetime().optional()
+  }).parse(req.query);
+  const values: unknown[] = [];
+  const filters = ["status = 'PUBLISHED'"];
+  if (query.search) {
+    values.push(`%${query.search}%`);
+    filters.push(`(title ILIKE $${values.length} OR description ILIKE $${values.length} OR venue ILIKE $${values.length})`);
+  }
+  if (query.from) {
+    values.push(query.from);
+    filters.push(`starts_at >= $${values.length}`);
+  }
+  if (query.to) {
+    values.push(query.to);
+    filters.push(`starts_at <= $${values.length}`);
+  }
+  const result = await pool.query(
+    `SELECT id, organiser_id, title, description, venue, starts_at, ends_at, capacity,
+            seats_available, status, created_at
+     FROM events WHERE ${filters.join(" AND ")} ORDER BY starts_at ASC`,
+    values
+  );
+  res.json({ events: result.rows });
+}));
+
+app.post("/api/events", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const event = eventSchema.parse(req.body);
+  const result = await pool.query(
+    `INSERT INTO events
+      (organiser_id, title, description, venue, starts_at, ends_at, capacity, seats_available)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $7) RETURNING *`,
+    [req.user!.id, ...eventValues(event)]
+  );
+  res.status(201).json({ event: result.rows[0] });
+}));
+
+app.get("/api/events/mine", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const result = req.user!.role === "SUPER_ADMIN"
+    ? await pool.query("SELECT * FROM events ORDER BY created_at DESC")
+    : await pool.query("SELECT * FROM events WHERE organiser_id = $1 ORDER BY created_at DESC", [req.user!.id]);
+  res.json({ events: result.rows });
+}));
+
+app.get("/api/events/:eventId", asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  const result = await pool.query(
+    "SELECT id, organiser_id, title, description, venue, starts_at, ends_at, capacity, seats_available, status FROM events WHERE id = $1",
+    [eventId]
+  );
+  if (!result.rows[0] || result.rows[0].status !== "PUBLISHED") throw new HttpError(404, "Event not found");
+  res.json({ event: result.rows[0] });
+}));
+
+app.put("/api/events/:eventId", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  const current = await ownedEvent(eventId, req.user!);
+  if (current.status !== "DRAFT") throw new HttpError(409, "Only draft events can be edited");
+  const event = eventSchema.parse(req.body);
+  if (event.capacity < current.capacity - current.seats_available) {
+    throw new HttpError(409, "Capacity cannot be lower than the number of active registrations");
+  }
+  const result = await pool.query(
+    `UPDATE events SET title = $1, description = $2, venue = $3, starts_at = $4, ends_at = $5,
+       capacity = $6, seats_available = $6 - ($7 - $8), updated_at = now()
+     WHERE id = $9 AND status = 'DRAFT' RETURNING *`,
+    [...eventValues(event), current.capacity, current.seats_available, eventId]
+  );
+  if (!result.rows[0]) throw new HttpError(409, "Event changed while it was being edited");
+  res.json({ event: result.rows[0] });
+}));
+
+app.post("/api/events/:eventId/publish", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  const current = await ownedEvent(eventId, req.user!);
+  if (current.status !== "DRAFT") throw new HttpError(409, "Only draft events can be published");
+  const result = await pool.query(
+    "UPDATE events SET status = 'PUBLISHED', updated_at = now() WHERE id = $1 AND status = 'DRAFT' RETURNING *",
+    [eventId]
+  );
+  if (!result.rows[0]) throw new HttpError(409, "Event changed while it was being published");
+  res.json({ event: result.rows[0] });
+}));
+
+app.post("/api/events/:eventId/unpublish", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query("SELECT * FROM events WHERE id = $1 FOR UPDATE", [eventId]);
+    const event = locked.rows[0];
+    if (!event) throw new HttpError(404, "Event not found");
+    if (req.user!.role !== "SUPER_ADMIN" && event.organiser_id !== req.user!.id) {
+      throw new HttpError(403, "You can only manage events you created");
+    }
+    if (event.status !== "PUBLISHED") throw new HttpError(409, "Only published events can be unpublished");
+    const active = await client.query("SELECT 1 FROM registrations WHERE event_id = $1 AND status = 'BOOKED' LIMIT 1", [eventId]);
+    if (active.rowCount) throw new HttpError(409, "Events with active registrations cannot be unpublished");
+    const result = await client.query("UPDATE events SET status = 'DRAFT', updated_at = now() WHERE id = $1 RETURNING *", [eventId]);
+    await client.query("COMMIT");
+    res.json({ event: result.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
+app.post("/api/events/:eventId/cancel", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query("SELECT * FROM events WHERE id = $1 FOR UPDATE", [eventId]);
+    const event = locked.rows[0];
+    if (!event) throw new HttpError(404, "Event not found");
+    if (req.user!.role !== "SUPER_ADMIN" && event.organiser_id !== req.user!.id) {
+      throw new HttpError(403, "You can only manage events you created");
+    }
+    if (!["DRAFT", "PUBLISHED"].includes(event.status)) throw new HttpError(409, "Event is already cancelled or completed");
+    const result = await client.query(
+      "UPDATE events SET status = 'CANCELLED', seats_available = capacity, updated_at = now() WHERE id = $1 RETURNING *",
+      [eventId]
+    );
+    await client.query(
+      "UPDATE registrations SET status = 'CANCELLED', cancelled_at = now() WHERE event_id = $1 AND status = 'BOOKED'",
+      [eventId]
+    );
+    await client.query("COMMIT");
+    res.json({ event: result.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
+app.post("/api/events/:eventId/registrations", authenticate, allowRoles("PARTICIPANT"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query("SELECT id, status, seats_available FROM events WHERE id = $1 FOR UPDATE", [eventId]);
+    const event = locked.rows[0];
+    if (!event || event.status !== "PUBLISHED") throw new HttpError(404, "Published event not found");
+    if (event.seats_available < 1) throw new HttpError(409, "No seats are available");
+    await client.query("UPDATE events SET seats_available = seats_available - 1 WHERE id = $1", [eventId]);
+    const registration = await client.query(
+      "INSERT INTO registrations (event_id, user_id) VALUES ($1, $2) RETURNING *",
+      [eventId, req.user!.id]
+    );
+    await client.query("COMMIT");
+    res.status(201).json({ registration: registration.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    if ((error as { code?: string }).code === "23505") throw new HttpError(409, "You already have an active booking for this event");
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
+app.get("/api/registrations/mine", authenticate, allowRoles("PARTICIPANT"), asyncRoute(async (req, res) => {
+  const result = await pool.query(
+    `SELECT r.id, r.event_id, r.status, r.booked_at, r.cancelled_at,
+            e.title, e.venue, e.starts_at, e.ends_at
+     FROM registrations r JOIN events e ON e.id = r.event_id
+     WHERE r.user_id = $1 ORDER BY r.booked_at DESC`,
+    [req.user!.id]
+  );
+  res.json({ registrations: result.rows });
+}));
+
+app.post("/api/registrations/:registrationId/cancel", authenticate, allowRoles("PARTICIPANT"), asyncRoute(async (req, res) => {
+  const registrationId = idSchema.parse(req.params.registrationId);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const reference = await client.query("SELECT event_id FROM registrations WHERE id = $1", [registrationId]);
+    if (!reference.rows[0]) throw new HttpError(404, "Registration not found");
+    await client.query("SELECT id FROM events WHERE id = $1 FOR UPDATE", [reference.rows[0].event_id]);
+    const registration = await client.query(
+      "SELECT * FROM registrations WHERE id = $1 FOR UPDATE",
+      [registrationId]
+    );
+    const row = registration.rows[0];
+    if (!row || row.user_id !== req.user!.id) throw new HttpError(404, "Registration not found");
+    if (row.status !== "BOOKED") throw new HttpError(409, "Registration is already cancelled");
+    await client.query(
+      "UPDATE registrations SET status = 'CANCELLED', cancelled_at = now() WHERE id = $1",
+      [registrationId]
+    );
+    await client.query(
+      "UPDATE events SET seats_available = LEAST(capacity, seats_available + 1), updated_at = now() WHERE id = $1",
+      [row.event_id]
+    );
+    await client.query("COMMIT");
+    res.status(204).end();
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
+app.get("/api/admin/reports", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (_req, res) => {
+  const result = await pool.query(adminReportQuery);
+  res.json({ reports: result.rows });
+}));
+
+app.get("/api/admin/reports.csv", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (_req, res) => {
+  const result = await pool.query(adminReportQuery);
+  sendCsv(res, "event-reports.csv", [
+    "event_id", "title", "status", "capacity", "seats_available", "active_registrations",
+    "cancellations", "utilisation_percent"
+  ], result.rows);
+}));
+
+app.get("/api/events/:eventId/registrations.csv", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  await ownedEvent(eventId, req.user!);
+  const result = await pool.query(
+    `SELECT r.id, r.user_id, u.name, u.email, r.status, r.booked_at, r.cancelled_at
+     FROM registrations r JOIN users u ON u.id = r.user_id
+     WHERE r.event_id = $1 ORDER BY r.booked_at DESC`,
+    [eventId]
+  );
+  sendCsv(res, `event-${eventId}-registrations.csv`, [
+    "id", "user_id", "name", "email", "status", "booked_at", "cancelled_at"
+  ], result.rows);
+}));
+
+app.get("/api/events/:eventId/registrations", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  await ownedEvent(eventId, req.user!);
+  const result = await pool.query(
+    `SELECT r.id, r.user_id, u.name, u.email, r.status, r.booked_at, r.cancelled_at
+     FROM registrations r JOIN users u ON u.id = r.user_id
+     WHERE r.event_id = $1 ORDER BY r.booked_at DESC`,
+    [eventId]
+  );
+  res.json({ registrations: result.rows });
+}));
+
+app.use(errorHandler);
+
+export default app;

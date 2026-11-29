@@ -1,0 +1,355 @@
+openapi: 3.1.0
+info:
+  title: XYZ Events API
+  version: 1.0.0
+  description: Role-based event management, registration, and reporting API.
+servers:
+  - url: http://localhost:4000/api
+tags:
+  - name: Authentication
+  - name: Events
+  - name: Registrations
+  - name: Reports
+paths:
+  /health:
+    get:
+      tags: [Authentication]
+      summary: Check API health
+      responses:
+        "200":
+          description: API is available
+  /auth/register:
+    post:
+      tags: [Authentication]
+      summary: Create a participant account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Register"
+      responses:
+        "201":
+          description: Account created
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /auth/login:
+    post:
+      tags: [Authentication]
+      summary: Sign in and issue an access token and secure refresh cookie
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Login"
+      responses:
+        "200":
+          description: Signed in
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+                description: HttpOnly refresh cookie
+        "401":
+          $ref: "#/components/responses/Error"
+  /auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Refresh the access token using the HttpOnly cookie
+      security:
+        - refreshCookie: []
+      responses:
+        "200":
+          description: New access token
+        "401":
+          $ref: "#/components/responses/Error"
+  /auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Clear the refresh cookie
+      responses:
+        "204":
+          description: Signed out
+  /auth/me:
+    get:
+      tags: [Authentication]
+      summary: Return the current authenticated user
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Current user
+        "401":
+          $ref: "#/components/responses/Error"
+  /admin/organisers:
+    post:
+      tags: [Authentication]
+      summary: Create an organiser account (SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Register"
+      responses:
+        "201":
+          description: Organiser account created
+        "403":
+          $ref: "#/components/responses/Error"
+  /events:
+    get:
+      tags: [Events]
+      summary: List published events (public)
+      parameters:
+        - in: query
+          name: search
+          schema: { type: string, maxLength: 100 }
+        - in: query
+          name: from
+          schema: { type: string, format: date-time }
+        - in: query
+          name: to
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Matching events
+    post:
+      tags: [Events]
+      summary: Create a draft event (ORGANISER, SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventInput"
+      responses:
+        "201":
+          description: Draft created
+        "403":
+          $ref: "#/components/responses/Error"
+  /events/mine:
+    get:
+      tags: [Events]
+      summary: List events owned by the organiser, or all events for SUPER_ADMIN
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Managed events
+  /events/{eventId}:
+    get:
+      tags: [Events]
+      summary: Get a published event
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "200":
+          description: Event details
+        "404":
+          $ref: "#/components/responses/Error"
+    put:
+      tags: [Events]
+      summary: Update an owned DRAFT event (ORGANISER, SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventInput"
+      responses:
+        "200":
+          description: Event updated
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+    parameters:
+      - $ref: "#/components/parameters/eventId"
+  /events/{eventId}/publish:
+    post:
+      tags: [Events]
+      summary: Publish an owned DRAFT event (ORGANISER, SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "200":
+          description: Event published
+  /events/{eventId}/unpublish:
+    post:
+      tags: [Events]
+      summary: Return a published event to draft when there are no active registrations
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "200":
+          description: Event unpublished
+        "409":
+          $ref: "#/components/responses/Error"
+  /events/{eventId}/cancel:
+    post:
+      tags: [Events]
+      summary: Cancel an owned event (ORGANISER, SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "200":
+          description: Event cancelled
+  /events/{eventId}/registrations:
+    post:
+      tags: [Registrations]
+      summary: Book one seat (PARTICIPANT)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "201":
+          description: Registration created
+        "409":
+          $ref: "#/components/responses/Error"
+    get:
+      tags: [Registrations]
+      summary: List event participants (event owner or SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "200":
+          description: Registrations for an event
+  /events/{eventId}/registrations.csv:
+    get:
+      tags: [Registrations]
+      summary: Download event participants as CSV (event owner or SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "200":
+          description: Event registration CSV
+          content:
+            text/csv:
+              schema:
+                type: string
+  /registrations/mine:
+    get:
+      tags: [Registrations]
+      summary: List the current participant's bookings and cancellations
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Registration history
+  /registrations/{registrationId}/cancel:
+    post:
+      tags: [Registrations]
+      summary: Cancel the current participant's active booking
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: registrationId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "204":
+          description: Booking cancelled and seat restored
+        "404":
+          $ref: "#/components/responses/Error"
+  /admin/reports:
+    get:
+      tags: [Reports]
+      summary: Get registration counts, cancellations, and seat utilisation (SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: SQL-generated event reports
+        "403":
+          $ref: "#/components/responses/Error"
+  /admin/reports.csv:
+    get:
+      tags: [Reports]
+      summary: Download SQL-generated reports as CSV (SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: CSV report download
+          content:
+            text/csv:
+              schema:
+                type: string
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: xyz_refresh
+  parameters:
+    eventId:
+      name: eventId
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+  responses:
+    Error:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Register:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 12, maxLength: 128 }
+    Login:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 1, maxLength: 128 }
+    EventInput:
+      type: object
+      required: [title, venue, startsAt, endsAt, capacity]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: string, maxLength: 10000 }
+        venue: { type: string, minLength: 1, maxLength: 200 }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        capacity: { type: integer, minimum: 1, maximum: 100000 }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
