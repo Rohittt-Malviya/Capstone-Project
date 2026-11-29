@@ -1,17 +1,21 @@
 {
   "name": "xyz-events",
   "private": true,
-  "workspaces": [
-    "server",
-    "client"
-  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20 <21"
+  },
   "scripts": {
-    "dev": "concurrently \"npm run dev -w server\" \"npm run dev -w client\"",
-    "build": "npm run build -w server && npm run build -w client",
-    "lint": "npm run lint -w server && npm run lint -w client",
-    "test": "npm run test -w server"
+    "dev": "concurrently \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix server run build && npm --prefix client run build",
+    "lint": "eslint server/src server/test client/src",
+    "test": "npm --prefix server test",
+    "db:migrate": "npm --prefix server run db:migrate",
+    "db:seed-admin": "npm --prefix server run db:seed-admin"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "@typescript-eslint/parser": "^8.74.0",
+    "concurrently": "^9.1.2",
+    "eslint": "^10.16.0"
   }
 }

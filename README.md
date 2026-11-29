@@ -4,16 +4,16 @@ An event management system with role-based access for participants, organisers, 
 
 ## Requirements
 
-- Node.js 22+
+- Node.js 20 LTS (version pinned by `.nvmrc`)
 - PostgreSQL 15+ (or Docker Compose)
 
 ## Local development
 
 1. Copy `.env.example` to `.env` and set a strong `JWT_SECRET` and `ADMIN_PASSWORD`.
 2. Start PostgreSQL with `docker compose up -d db` (or configure `DATABASE_URL` for an existing database).
-3. Install dependencies with `npm install`.
-4. Run `npm run db:migrate -w server` and `npm run db:seed-admin -w server`.
-5. Create the initial super admin with `npm run db:seed-admin -w server` and start both applications with `npm run dev`.
+3. Install the root, server, and client dependencies using the committed locks: `npm ci`, `(cd server && npm ci)`, and `(cd client && npm ci)`.
+4. Run `npm run db:migrate` and `npm run db:seed-admin`.
+5. Start both applications with `npm run dev`.
 
 The API is available at `http://localhost:4000/api`; the client is at `http://localhost:5173`. API documentation is in `docs/openapi.yaml`.
 
@@ -34,8 +34,8 @@ To run the production-shaped containers instead, copy `.env.example` to `.env`, 
 | `npm run build` | Build both applications |
 | `npm test` | Run server tests |
 | `npm run lint` | Lint both applications |
-| `npm run db:migrate -w server` | Apply database migrations |
-| `npm run db:seed-admin -w server` | Create the initial super admin from environment variables if it does not exist |
+| `npm run db:migrate` | Apply database migrations |
+| `npm run db:seed-admin` | Create the initial super admin from environment variables if it does not exist |
 
 Never commit `.env` files or production credentials. Deploy using managed secrets (for example Azure Key Vault) and federated GitHub Actions OIDC credentials.
 

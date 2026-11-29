@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { eventSchema, registrationSchema } from "../src/validation.js";
 
 describe("request validation", () => {
@@ -11,22 +12,22 @@ describe("request validation", () => {
       endsAt: "2027-01-02T09:00:00.000Z",
       capacity: 10
     });
-    expect(result.success).toBe(false);
+    assert.equal(result.success, false);
   });
 
   it("requires strong-length participant passwords and excludes role assignment", () => {
-    expect(registrationSchema.safeParse({
+    assert.equal(registrationSchema.safeParse({
       name: "Riley",
       email: "riley@example.com",
       password: "short",
       role: "SUPER_ADMIN"
-    }).success).toBe(false);
+    }).success, false);
 
     const parsed = registrationSchema.parse({
       name: "Riley",
       email: "riley@example.com",
       password: "a-secure-password"
     });
-    expect(parsed).not.toHaveProperty("role");
+    assert.equal("role" in parsed, false);
   });
 });
