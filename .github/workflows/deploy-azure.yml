@@ -1,10 +1,6 @@
 name: Deploy to Azure Container Apps
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,13 +9,13 @@ permissions:
 
 jobs:
   deploy:
-    if: ${{ vars.AZURE_CONTAINER_REGISTRY != '' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    if: ${{ vars.AZURE_CONTAINER_REGISTRY != '' }}
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
       - uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
