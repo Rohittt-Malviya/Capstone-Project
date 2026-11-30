@@ -249,7 +249,7 @@ app.put("/api/events/:eventId", authenticate, allowRoles("ORGANISER", "SUPER_ADM
   }
   const result = await pool.query(
     `UPDATE events SET title = $1, description = $2, venue = $3, starts_at = $4, ends_at = $5,
-       capacity = $6, seats_available = $6 - ($7 - $8), updated_at = now()
+       capacity = $6, seats_available = $6 - ($7::integer - $8::integer), updated_at = now()
      WHERE id = $9 AND status = 'DRAFT' RETURNING *`,
     [...eventValues(event), current.capacity, current.seats_available, eventId]
   );

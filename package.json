@@ -10,12 +10,21 @@
     "build": "npm --prefix server run build && npm --prefix client run build",
     "lint": "eslint server/src server/test client/src",
     "test": "npm --prefix server test",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:e2e:report": "playwright show-report",
+    "test:e2e:install": "playwright install --with-deps chromium",
     "db:migrate": "npm --prefix server run db:migrate",
     "db:seed-admin": "npm --prefix server run db:seed-admin"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/pg": "^8.23.1",
     "@typescript-eslint/parser": "^8.74.0",
     "concurrently": "^9.1.2",
-    "eslint": "^10.16.0"
+    "eslint": "^10.16.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1"
   }
 }

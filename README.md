@@ -36,11 +36,29 @@ To run the production-shaped containers instead, copy `.env.example` to `.env`, 
 | `npm run lint` | Lint both applications |
 | `npm run db:migrate` | Apply database migrations |
 | `npm run db:seed-admin` | Create the initial super admin from environment variables if it does not exist |
+| `npm run test:e2e` | Run Playwright smoke tests against a dedicated test database |
+| `npm run test:e2e:report` | Open the generated Playwright HTML report |
+
+### End-to-end tests
+
+E2E setup requires an explicit PostgreSQL database whose name ends in `_test`. It recreates that database before running, applies migrations and test fixtures, and clears test data afterward. Never set `E2E_DATABASE_URL` to a development or production database.
+
+For example, start a disposable local PostgreSQL 16 instance and run the suite:
+
+```sh
+docker run -d --name xyz-events-e2e -e POSTGRES_PASSWORD=testpass \
+  -e POSTGRES_DB=xyz_events_test -p 5433:5432 postgres:16
+E2E_DATABASE_URL=postgres://postgres:testpass@localhost:5433/xyz_events_test \
+  E2E_BASE_URL=http://127.0.0.1:5173 npm run test:e2e
+docker stop xyz-events-e2e && docker rm xyz-events-e2e
+```
+
+Install Chromium and its system dependencies with `npm run test:e2e:install`. CI runs the same suite against its PostgreSQL 16 service and uploads the HTML report and failure artifacts.
 
 Never commit `.env` files or production credentials. Deploy using managed secrets (for example Azure Key Vault) and federated GitHub Actions OIDC credentials.
 
 ## Azure Container Apps
 
-The optional `.github/workflows/deploy-azure.yml` publishes both images to ACR and updates existing Container Apps after a push to `main`. Configure the `production` GitHub environment and its required reviewers, then add these repository variables: `AZURE_CONTAINER_REGISTRY` (ACR name), `AZURE_RESOURCE_GROUP`, `AZURE_API_CONTAINER_APP`, `AZURE_WEB_CONTAINER_APP`, `AZURE_API_UPSTREAM` (the API app's HTTPS URL), and `CLIENT_ORIGIN` (the web app's HTTPS origin). Add the OIDC secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID`.
+The optional `.github/workflows/deploy-azure.yml` is manual-only (`workflow_dispatch`); it publishes both images to ACR and updates existing Container Apps only when explicitly run. Configure the `production` GitHub environment and its required reviewers, then add these repository variables: `AZURE_CONTAINER_REGISTRY` (ACR name), `AZURE_RESOURCE_GROUP`, `AZURE_API_CONTAINER_APP`, `AZURE_WEB_CONTAINER_APP`, `AZURE_API_UPSTREAM` (the API app's HTTPS URL), and `CLIENT_ORIGIN` (the web app's HTTPS origin). Add the OIDC secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID`.
 
 Provision the Container Apps and their managed identity/ACR pull access first. Configure the API app's `database-url`, `jwt-secret`, and `admin-password` Container Apps secrets, and make the managed PostgreSQL endpoint reachable from the API app. Set `ADMIN_NAME` and `ADMIN_EMAIL` repository variables. The API container takes a PostgreSQL advisory lock, applies migrations, and creates the initial super admin if it does not exist before serving traffic. Configure `CLIENT_ORIGIN` to the web app URL; the web container proxies `/api` to `AZURE_API_UPSTREAM`, keeping browser sessions same-origin.
