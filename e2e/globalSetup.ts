@@ -45,4 +45,18 @@ export default async function globalSetup() {
     },
     stdio: "inherit",
   });
+
+  const client = new pg.Client({ connectionString: raw });
+  await client.connect();
+  try {
+    const result = await client.query(
+      "UPDATE users SET must_change_password = FALSE WHERE lower(btrim(email)) = lower($1)",
+      ["admin@e2e.test"]
+    );
+    if (result.rowCount !== 1) {
+      throw new Error("Refusing E2E setup: expected exactly one seeded administrator");
+    }
+  } finally {
+    await client.end();
+  }
 }
