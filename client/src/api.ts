@@ -3,6 +3,8 @@ export interface User {
   name: string;
   email: string;
   role: "SUPER_ADMIN" | "ORGANISER" | "PARTICIPANT";
+  mustChangePassword: boolean;
+  tokenVersion: number;
 }
 
 export interface EventItem {

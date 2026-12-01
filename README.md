@@ -35,7 +35,7 @@ To run the production-shaped containers instead, copy `.env.example` to `.env`, 
 | `npm test` | Run server tests |
 | `npm run lint` | Lint both applications |
 | `npm run db:migrate` | Apply database migrations |
-| `npm run db:seed-admin` | Create the initial super admin from environment variables if it does not exist |
+| `npm run db:seed-admin` | Create or reconcile the configured super admin from environment variables |
 | `npm run test:e2e` | Run Playwright smoke tests against a dedicated test database |
 | `npm run test:e2e:report` | Open the generated Playwright HTML report |
 

@@ -38,14 +38,14 @@ export async function accessTokenFor(email: string) {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   const result = await client.query(
-    "SELECT id, name, email, role FROM users WHERE email = lower($1)",
+    "SELECT id, name, email, role, token_version FROM users WHERE lower(btrim(email)) = lower($1)",
     [email]
   );
   await client.end();
-  const user = result.rows[0] as { id: number; name: string; email: string; role: "SUPER_ADMIN" | "ORGANISER" | "PARTICIPANT" } | undefined;
+  const user = result.rows[0] as { id: number; name: string; email: string; role: "SUPER_ADMIN" | "ORGANISER" | "PARTICIPANT"; token_version: number } | undefined;
   if (!user) throw new Error(`Test user not found: ${email}`);
   return jwt.sign(
-    { name: user.name, email: user.email, role: user.role, tokenType: "access" },
+    { name: user.name, email: user.email, role: user.role, tokenType: "access", tokenVersion: user.token_version },
     "test-secret-that-is-at-least-thirty-two-characters",
     { subject: String(user.id), expiresIn: "5m" }
   );

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
 const enabled = process.env.RUN_DB_INTEGRATION === "true";
@@ -56,7 +57,7 @@ if (enabled) describe("booking capacity under concurrency (PostgreSQL)", () => {
     const results = await Promise.all(participants.map(async (participant) => {
       const id = String(participant.rows[0].id);
       const token = jwt.sign(
-        { name: `Participant ${id}`, email: `${id}@example.com`, role: "PARTICIPANT", tokenType: "access" },
+        { name: `Participant ${id}`, email: `${id}@example.com`, role: "PARTICIPANT", tokenType: "access", tokenVersion: 0 },
         process.env.JWT_SECRET!,
         { subject: id, expiresIn: "5m" }
       );
@@ -81,7 +82,7 @@ if (enabled) describe("booking capacity under concurrency (PostgreSQL)", () => {
     const firstSuccess = results.findIndex((response) => response.status === 201);
     const participantId = String(participants[firstSuccess].rows[0].id);
     const token = jwt.sign(
-      { name: "Participant", email: `${participantId}@example.com`, role: "PARTICIPANT", tokenType: "access" },
+      { name: "Participant", email: `${participantId}@example.com`, role: "PARTICIPANT", tokenType: "access", tokenVersion: 0 },
       process.env.JWT_SECRET!,
       { subject: participantId, expiresIn: "5m" }
     );
@@ -120,7 +121,7 @@ if (enabled) describe("booking capacity under concurrency (PostgreSQL)", () => {
       [`admin-${unique}@example.com`]
     );
     const tokenFor = (id: string, role: string) => jwt.sign(
-      { name: role, email: `${id}@example.com`, role, tokenType: "access" },
+      { name: role, email: `${id}@example.com`, role, tokenType: "access", tokenVersion: 0 },
       process.env.JWT_SECRET!,
       { subject: id, expiresIn: "5m" }
     );
@@ -169,7 +170,7 @@ if (enabled) describe("booking capacity under concurrency (PostgreSQL)", () => {
     const organiser = users.find((user) => user.role === "ORGANISER")!;
     const admin = users.find((user) => user.role === "SUPER_ADMIN")!;
     const tokenFor = (user: { id: string; role: string }) => jwt.sign(
-      { name: user.role, email: `${user.id}@example.com`, role: user.role, tokenType: "access" },
+      { name: user.role, email: `${user.id}@example.com`, role: user.role, tokenType: "access", tokenVersion: 0 },
       process.env.JWT_SECRET!,
       { subject: user.id, expiresIn: "5m" }
     );
@@ -257,5 +258,82 @@ if (enabled) describe("booking capacity under concurrency (PostgreSQL)", () => {
     assert.equal((await request("GET", "/api/admin/reports.csv", tokenFor(admin))).status, 200);
     assert.equal((await request("GET", `/api/events/${eventId}/registrations.csv`, tokenFor(organiser))).status, 200);
     assert.equal((await request("GET", `/api/events/${eventId}/registrations`, tokenFor(organiser))).status, 200);
+  }, 60000);
+
+  it("covers admin login, disabled accounts, password reset, and session invalidation", async () => {
+    const unique = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const password = "admin-login-password";
+    const passwordHash = await bcrypt.hash(password, 12);
+    const admin = await pool.query(
+      `INSERT INTO users (name, email, password_hash, role, is_active, must_change_password, token_version)
+       VALUES ('Test Admin', $1, $2, 'SUPER_ADMIN', TRUE, FALSE, 0) RETURNING id`,
+      [`admin-${unique}@example.com`, passwordHash]
+    );
+    const adminId = String(admin.rows[0].id);
+    const adminEmail = `admin-${unique}@example.com`;
+
+    const login = async (email: string, submittedPassword: string) => fetch(`${origin}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password: submittedPassword })
+    });
+
+    const successful = await login(`  ${adminEmail.toUpperCase()}  `, password);
+    assert.equal(successful.status, 200);
+    const successfulBody = await successful.json() as { accessToken: string };
+
+    assert.equal((await login(adminEmail, "wrong-password")).status, 401);
+    assert.equal((await login(`unknown-${unique}@example.com`, password)).status, 401);
+
+    await pool.query("UPDATE users SET is_active = FALSE WHERE id = $1", [adminId]);
+    assert.equal((await login(adminEmail, password)).status, 401);
+    await pool.query("UPDATE users SET is_active = TRUE WHERE id = $1", [adminId]);
+
+    const expired = jwt.sign(
+      { name: "Test Admin", email: adminEmail, role: "SUPER_ADMIN", tokenType: "access", tokenVersion: 0 },
+      process.env.JWT_SECRET!,
+      { subject: adminId, expiresIn: -1 }
+    );
+    const expiredResponse = await fetch(`${origin}/api/auth/me`, {
+      headers: { authorization: `Bearer ${expired}` }
+    });
+    assert.equal(expiredResponse.status, 401);
+
+    const reset = await fetch(`${origin}/api/admin/users/${adminId}/reset-password`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${successfulBody.accessToken}`,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ password: "temporary-password" })
+    });
+    assert.equal(reset.status, 204);
+
+    const oldSession = await fetch(`${origin}/api/auth/me`, {
+      headers: { authorization: `Bearer ${successfulBody.accessToken}` }
+    });
+    assert.equal(oldSession.status, 401);
+
+    const temporary = await login(adminEmail, "temporary-password");
+    assert.equal(temporary.status, 200);
+    const temporaryBody = await temporary.json() as { accessToken: string; user: { mustChangePassword: boolean } };
+    assert.equal(temporaryBody.user.mustChangePassword, true);
+
+    const blocked = await fetch(`${origin}/api/admin/reports`, {
+      headers: { authorization: `Bearer ${temporaryBody.accessToken}` }
+    });
+    assert.equal(blocked.status, 403);
+
+    const changed = await fetch(`${origin}/api/auth/change-password`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${temporaryBody.accessToken}`,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ currentPassword: "temporary-password", newPassword: "replacement-password" })
+    });
+    assert.equal(changed.status, 204);
+    assert.equal((await login(adminEmail, "temporary-password")).status, 401);
+    assert.equal((await login(adminEmail, "replacement-password")).status, 200);
   }, 60000);
 });

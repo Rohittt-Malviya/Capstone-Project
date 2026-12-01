@@ -10,6 +10,13 @@ export const loginSchema = z.object({
   email: z.string().trim().email().max(254),
   password: z.string().min(1).max(128)
 });
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(12).max(128)
+});
+export const resetPasswordSchema = z.object({
+  password: z.string().min(12).max(128)
+});
 export const eventSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(10000).default(""),

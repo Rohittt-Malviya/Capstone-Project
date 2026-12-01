@@ -79,7 +79,7 @@ export default function App() {
 
   useEffect(() => { void loadUser(); }, [loadUser]);
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.mustChangePassword) return;
     void loadEvents().catch((error: Error) => setMessage(error.message));
     if (user.role === "PARTICIPANT") void loadBookings().catch((error: Error) => setMessage(error.message));
     if (user.role === "SUPER_ADMIN") void loadReports().catch((error: Error) => setMessage(error.message));
@@ -103,6 +103,28 @@ export default function App() {
       }, false);
       setAccessToken(result.accessToken);
       setUser(result.user);
+    } catch (error) {
+      setMessage((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitPasswordChange(form: HTMLFormElement) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const values = Object.fromEntries(new FormData(form));
+      await api("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          currentPassword: values.currentPassword,
+          newPassword: values.newPassword
+        })
+      });
+      if (user) setUser({ ...user, mustChangePassword: false });
+      setAccessToken(null);
+      await logout();
     } catch (error) {
       setMessage((error as Error).message);
     } finally {
@@ -223,6 +245,29 @@ export default function App() {
             }}>Create account</button>
           </div>
           <input type="hidden" name="mode" value="login" />
+        </form>
+      </main>
+    );
+  }
+
+  if (user.mustChangePassword) {
+    return (
+      <main className="auth-page">
+        <form className="auth-card" onSubmit={(event) => {
+          event.preventDefault();
+          void submitPasswordChange(event.currentTarget);
+        }}>
+          <div className="brand-mark">X</div>
+          <p className="eyebrow">PASSWORD UPDATE REQUIRED</p>
+          <h1>Choose a new password</h1>
+          <p className="muted">Your current credentials must be changed before continuing.</p>
+          {message && <div className="notice error">{message}</div>}
+          <label>Current password<input name="currentPassword" type="password" required autoComplete="current-password" /></label>
+          <label>New password<input name="newPassword" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
+          <div className="auth-actions">
+            <button disabled={busy}>Update password</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => void logout()}>Sign out</button>
+          </div>
         </form>
       </main>
     );
