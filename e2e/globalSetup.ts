@@ -45,4 +45,19 @@ export default async function globalSetup() {
     },
     stdio: "inherit",
   });
+
+  const client = new pg.Client({ connectionString: raw });
+  await client.connect();
+  try {
+    const result = await client.query(
+      `UPDATE users
+       SET must_change_password = FALSE
+       WHERE lower(btrim(email)) = lower($1) AND role = 'SUPER_ADMIN'
+       RETURNING id`,
+      ["admin@e2e.test"]
+    );
+    if (result.rowCount !== 1) throw new Error("E2E super admin fixture was not created");
+  } finally {
+    await client.end();
+  }
 }
