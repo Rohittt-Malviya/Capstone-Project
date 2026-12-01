@@ -11,7 +11,14 @@ import { pool } from "./db/pool.js";
 import { HttpError } from "./errors.js";
 import { authenticate, allowRoles } from "./middleware/auth.js";
 import { errorHandler } from "./middleware/errors.js";
-import { eventSchema, idSchema, loginSchema, registrationSchema } from "./validation.js";
+import {
+  changePasswordSchema,
+  eventSchema,
+  idSchema,
+  loginSchema,
+  registrationSchema,
+  resetPasswordSchema
+} from "./validation.js";
 import type { AuthUser } from "./types.js";
 
 const app = express();
@@ -19,6 +26,7 @@ const asyncRoute = (handler: express.RequestHandler): express.RequestHandler => 
   Promise.resolve(handler(req, res, next)).catch(next);
 };
 const authCookie = "xyz_refresh";
+const dummyPasswordHash = await bcrypt.hash("dummy-password-for-timing-parity", 12);
 
 app.use(helmet());
 app.use(cors({ origin: config.CLIENT_ORIGIN, credentials: true }));
@@ -26,12 +34,12 @@ app.use(express.json({ limit: "100kb" }));
 
 function issueTokens(user: AuthUser) {
   const accessToken = jwt.sign(
-    { name: user.name, email: user.email, role: user.role, tokenType: "access" },
+    { name: user.name, email: user.email, role: user.role, tokenType: "access", tokenVersion: user.tokenVersion },
     config.JWT_SECRET,
     { subject: user.id, expiresIn: config.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] }
   );
   const refreshToken = jwt.sign(
-    { name: user.name, email: user.email, role: user.role, tokenType: "refresh" },
+    { name: user.name, email: user.email, role: user.role, tokenType: "refresh", tokenVersion: user.tokenVersion },
     config.JWT_SECRET,
     { subject: user.id, expiresIn: "7d" }
   );
@@ -41,7 +49,7 @@ function issueTokens(user: AuthUser) {
 function setRefreshCookie(res: express.Response, token: string) {
   res.setHeader("Set-Cookie", cookie.serialize(authCookie, token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: config.NODE_ENV === "production",
     sameSite: "strict",
     path: "/api/auth",
     maxAge: 7 * 24 * 60 * 60
@@ -51,7 +59,7 @@ function setRefreshCookie(res: express.Response, token: string) {
 function clearRefreshCookie(res: express.Response) {
   res.setHeader("Set-Cookie", cookie.serialize(authCookie, "", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: config.NODE_ENV === "production",
     sameSite: "strict",
     path: "/api/auth",
     maxAge: 0
@@ -126,14 +134,22 @@ app.post("/api/auth/register", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }
 app.post("/api/auth/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), asyncRoute(async (req, res) => {
   const input = loginSchema.parse(req.body);
   const result = await pool.query(
-    "SELECT id, name, email, role, password_hash FROM users WHERE email = lower($1)",
+    "SELECT id, name, email, role, password_hash, is_active, must_change_password, token_version FROM users WHERE lower(btrim(email)) = lower($1)",
     [input.email]
   );
   const user = result.rows[0];
-  if (!user || !(await bcrypt.compare(input.password, user.password_hash))) {
+  const passwordMatches = await bcrypt.compare(input.password, user?.password_hash ?? dummyPasswordHash);
+  if (!user || !user.is_active || !passwordMatches) {
     throw new HttpError(401, "Email or password is incorrect");
   }
-  const publicUser: AuthUser = { id: String(user.id), name: user.name, email: user.email, role: user.role };
+  const publicUser: AuthUser = {
+    id: String(user.id),
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    mustChangePassword: user.must_change_password,
+    tokenVersion: user.token_version
+  };
   const tokens = issueTokens(publicUser);
   setRefreshCookie(res, tokens.refreshToken);
   res.json({ accessToken: tokens.accessToken, user: publicUser });
@@ -143,16 +159,33 @@ app.post("/api/auth/refresh", asyncRoute(async (req, res) => {
   let claims: jwt.JwtPayload;
   try {
     const verified = jwt.verify(parseRefreshToken(req), config.JWT_SECRET);
-    if (typeof verified === "string" || verified.tokenType !== "refresh" || !verified.sub) throw new Error("Invalid token");
+    if (
+      typeof verified === "string"
+      || verified.tokenType !== "refresh"
+      || !verified.sub
+      || !Number.isInteger(verified.tokenVersion)
+    ) throw new Error("Invalid token");
     claims = verified;
   } catch {
     throw new HttpError(401, "Invalid or expired refresh session");
   }
 
-  const result = await pool.query("SELECT id, name, email, role FROM users WHERE id = $1", [claims.sub]);
+  const result = await pool.query(
+    "SELECT id, name, email, role, is_active, must_change_password, token_version FROM users WHERE id = $1",
+    [claims.sub]
+  );
   const user = result.rows[0];
-  if (!user) throw new HttpError(401, "User no longer exists");
-  const publicUser: AuthUser = { id: String(user.id), name: user.name, email: user.email, role: user.role };
+  if (!user || !user.is_active || user.token_version !== claims.tokenVersion) {
+    throw new HttpError(401, "Refresh session is no longer valid");
+  }
+  const publicUser: AuthUser = {
+    id: String(user.id),
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    mustChangePassword: user.must_change_password,
+    tokenVersion: user.token_version
+  };
   const tokens = issueTokens(publicUser);
   setRefreshCookie(res, tokens.refreshToken);
   res.json({ accessToken: tokens.accessToken, user: publicUser });
@@ -164,6 +197,30 @@ app.post("/api/auth/logout", (_req, res) => {
 });
 
 app.get("/api/auth/me", authenticate, (req, res) => res.json({ user: req.user }));
+
+app.post("/api/auth/change-password", authenticate, asyncRoute(async (req, res) => {
+  const input = changePasswordSchema.parse(req.body);
+  const result = await pool.query(
+    "SELECT password_hash FROM users WHERE id = $1 AND is_active = TRUE",
+    [req.user!.id]
+  );
+  const user = result.rows[0];
+  if (!user || !(await bcrypt.compare(input.currentPassword, user.password_hash))) {
+    throw new HttpError(401, "Current password is incorrect");
+  }
+  if (await bcrypt.compare(input.newPassword, user.password_hash)) {
+    throw new HttpError(409, "New password must differ from the current password");
+  }
+  const passwordHash = await bcrypt.hash(input.newPassword, 12);
+  await pool.query(
+    `UPDATE users
+     SET password_hash = $1, must_change_password = FALSE, token_version = token_version + 1
+     WHERE id = $2`,
+    [passwordHash, req.user!.id]
+  );
+  clearRefreshCookie(res);
+  res.status(204).end();
+}));
 
 app.post("/api/admin/organisers", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
   const input = registrationSchema.parse(req.body);
@@ -180,6 +237,21 @@ app.post("/api/admin/organisers", authenticate, allowRoles("SUPER_ADMIN"), async
     if ((error as { code?: string }).code === "23505") throw new HttpError(409, "An account with this email already exists");
     throw error;
   }
+}));
+
+app.post("/api/admin/users/:userId/reset-password", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const userId = idSchema.parse(req.params.userId);
+  const input = resetPasswordSchema.parse(req.body);
+  const passwordHash = await bcrypt.hash(input.password, 12);
+  const result = await pool.query(
+    `UPDATE users
+     SET password_hash = $1, must_change_password = TRUE, token_version = token_version + 1
+     WHERE id = $2
+     RETURNING id`,
+    [passwordHash, userId]
+  );
+  if (!result.rows[0]) throw new HttpError(404, "User not found");
+  res.status(204).end();
 }));
 
 app.get("/api/events", asyncRoute(async (req, res) => {
