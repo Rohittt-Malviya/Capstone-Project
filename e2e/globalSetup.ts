@@ -50,11 +50,14 @@ export default async function globalSetup() {
   await client.connect();
   try {
     const result = await client.query(
-      "UPDATE users SET must_change_password = FALSE WHERE lower(btrim(email)) = lower($1)",
+      `UPDATE users
+       SET must_change_password = FALSE
+       WHERE lower(btrim(email)) = lower($1) AND role = 'SUPER_ADMIN'
+       RETURNING id`,
       ["admin@e2e.test"]
     );
     if (result.rowCount !== 1) {
-      throw new Error("Refusing E2E setup: expected exactly one seeded administrator");
+      throw new Error("Refusing E2E setup: expected exactly one seeded super administrator");
     }
   } finally {
     await client.end();
