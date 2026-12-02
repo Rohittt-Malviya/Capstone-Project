@@ -56,7 +56,9 @@ export default async function globalSetup() {
        RETURNING id`,
       ["admin@e2e.test"]
     );
-    if (result.rowCount !== 1) throw new Error("E2E super admin fixture was not created");
+    if (result.rowCount !== 1) {
+      throw new Error("Refusing E2E setup: expected exactly one seeded super administrator");
+    }
   } finally {
     await client.end();
   }
