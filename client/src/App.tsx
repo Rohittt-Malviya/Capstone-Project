@@ -72,8 +72,11 @@ export default function App() {
       setAccessToken(accessToken);
       const result = await api<{ user: User }>("/api/auth/me");
       setUser(result.user);
-    } catch {
+    } catch (error) {
       setAccessToken(null);
+      if (error instanceof TypeError) {
+        setMessage("Unable to connect. Check your connection and try again.");
+      }
     }
   }, []);
 

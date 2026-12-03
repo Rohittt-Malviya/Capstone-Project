@@ -9,6 +9,12 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     });
     return;
   }
+  if (error instanceof SyntaxError && "type" in error && error.type === "entity.parse.failed") {
+    res.status(400).json({
+      error: { code: "VALIDATION_ERROR", message: "Request body must be valid JSON" }
+    });
+    return;
+  }
   if (error instanceof HttpError) {
     res.status(error.status).json({ error: { code: "REQUEST_ERROR", message: error.message } });
     return;
