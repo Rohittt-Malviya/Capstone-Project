@@ -108,6 +108,86 @@ if (enabled) describe("booking capacity under concurrency (PostgreSQL)", () => {
     assert.equal(rebooked.status, 201);
   }, 60000);
 
+  it("closes registration when an event has started", async () => {
+    const unique = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organiser = await pool.query(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ('Test Organiser', $1, 'unused', 'ORGANISER') RETURNING id`,
+      [`started-organiser-${unique}@example.com`]
+    );
+    const participant = await pool.query(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ('Test Participant', $1, 'unused', 'PARTICIPANT') RETURNING id`,
+      [`started-participant-${unique}@example.com`]
+    );
+    const event = await pool.query(
+      `INSERT INTO events
+        (organiser_id, title, venue, starts_at, ends_at, capacity, seats_available, status)
+       VALUES ($1, 'Started Event', 'Test Hall', now() - interval '1 minute',
+         now() + interval '1 hour', 1, 1, 'PUBLISHED') RETURNING id`,
+      [organiser.rows[0].id]
+    );
+    const participantId = String(participant.rows[0].id);
+    const token = jwt.sign(
+      { name: "Participant", email: `started-${unique}@example.com`, role: "PARTICIPANT", tokenType: "access", tokenVersion: 0 },
+      process.env.JWT_SECRET!,
+      { subject: participantId, expiresIn: "5m" }
+    );
+    const response = await fetch(`${origin}/api/events/${event.rows[0].id}/registrations`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` }
+    });
+    assert.equal(response.status, 409);
+
+    const persisted = await pool.query(
+      `SELECT e.seats_available, COUNT(r.id)::int AS registrations
+       FROM events e LEFT JOIN registrations r ON r.event_id = e.id
+       WHERE e.id = $1 GROUP BY e.id`,
+      [event.rows[0].id]
+    );
+    assert.deepEqual(persisted.rows[0], { seats_available: 1, registrations: 0 });
+  });
+
+  it("invalidates access and refresh tokens on logout", async () => {
+    const unique = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const email = `logout-${unique}@example.com`;
+    const password = "logout-test-password";
+    const passwordHash = await bcrypt.hash(password, 4);
+    await pool.query(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ('Logout Test', $1, $2, 'PARTICIPANT')`,
+      [email, passwordHash]
+    );
+
+    const login = await fetch(`${origin}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password })
+    });
+    assert.equal(login.status, 200);
+    const loginBody = await login.json() as { accessToken: string };
+    const refreshCookie = login.headers.get("set-cookie")?.split(";")[0];
+    assert.ok(refreshCookie);
+
+    const logout = await fetch(`${origin}/api/auth/logout`, {
+      method: "POST",
+      headers: { cookie: refreshCookie }
+    });
+    assert.equal(logout.status, 204);
+    assert.equal(logout.headers.get("set-cookie")?.includes("Max-Age=0"), true);
+
+    const oldAccess = await fetch(`${origin}/api/auth/me`, {
+      headers: { authorization: `Bearer ${loginBody.accessToken}` }
+    });
+    assert.equal(oldAccess.status, 401);
+
+    const oldRefresh = await fetch(`${origin}/api/auth/refresh`, {
+      method: "POST",
+      headers: { cookie: refreshCookie }
+    });
+    assert.equal(oldRefresh.status, 401);
+  });
+
   it("restricts organiser provisioning to super admins and hashes the initial password", async () => {
     const unique = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const participant = await pool.query(

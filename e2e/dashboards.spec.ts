@@ -6,6 +6,7 @@ test("super admin sees organization-wide dashboard KPIs", async ({ page }) => {
   await page.getByRole("navigation").getByRole("button", { name: "Dashboard", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Admin dashboard" })).toBeVisible();
   await expect(page.getByText("Total users", { exact: true })).toBeVisible();
+  await expect(page.getByText("Completed events", { exact: true })).toBeVisible();
   await expect(page.getByText("Occupied seats", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Users", exact: true })).toBeVisible();
 });
@@ -30,6 +31,7 @@ test("super admin provisions an organiser who can sign in to their own dashboard
   await page.getByRole("navigation").getByRole("button", { name: "Dashboard", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Organiser dashboard" })).toBeVisible();
   await expect(page.getByText("My total events", { exact: true })).toBeVisible();
+  await expect(page.getByText("Completed events", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Users" })).toHaveCount(0);
 });
 

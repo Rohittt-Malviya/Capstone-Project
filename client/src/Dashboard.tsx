@@ -68,6 +68,7 @@ const summaryLabels: Record<string, string> = {
   published_events: "Published",
   draft_events: "Draft",
   cancelled_events: "Cancelled events",
+  completed_events: "Completed events",
   total_bookings: "Total bookings",
   confirmed_bookings: "Confirmed bookings",
   cancelled_bookings: "Cancelled bookings",
@@ -77,6 +78,7 @@ const summaryLabels: Record<string, string> = {
   my_published_events: "Published events",
   my_draft_events: "Draft events",
   my_cancelled_events: "Cancelled events",
+  my_completed_events: "Completed events",
   total_registrations: "Total registrations",
   upcoming_events: "Upcoming events",
   past_events: "Past events",
@@ -112,7 +114,7 @@ export default function Dashboard({ role, onNavigate }: { role: User["role"]; on
   if (role === "SUPER_ADMIN") {
     const keys = [
       "total_users", "total_participants", "total_organisers", "total_events",
-      "published_events", "draft_events", "cancelled_events", "total_bookings",
+      "published_events", "draft_events", "cancelled_events", "completed_events", "total_bookings",
       "confirmed_bookings", "cancelled_bookings", "available_seats", "occupied_seats"
     ];
     return <section className="dashboard">
@@ -141,7 +143,7 @@ export default function Dashboard({ role, onNavigate }: { role: User["role"]; on
 
   if (role === "ORGANISER") {
     const keys = [
-      "my_total_events", "my_published_events", "my_draft_events", "my_cancelled_events",
+      "my_total_events", "my_published_events", "my_draft_events", "my_cancelled_events", "my_completed_events",
       "total_registrations", "confirmed_bookings", "cancelled_bookings", "available_seats", "occupied_seats"
     ];
     return <section className="dashboard">

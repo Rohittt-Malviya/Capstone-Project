@@ -18,6 +18,7 @@ if (enabled) describe("dashboard, event completion, and user administration (Pos
   let otherParticipant: { id: string; email: string };
   let pastEventId: number;
   let futureEventId: number;
+  let completedEventId: number;
 
   async function createUser(role: "SUPER_ADMIN" | "ORGANISER" | "PARTICIPANT") {
     const email = `${role.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
@@ -80,6 +81,11 @@ if (enabled) describe("dashboard, event completion, and user administration (Pos
       organiser.id, "Past Published Event", "PUBLISHED",
       new Date(Date.now() - 3 * 60 * 60 * 1000), new Date(Date.now() - 2 * 60 * 60 * 1000), 4, 2
     );
+    completedEventId = await createEvent(
+      organiser.id, "Completed Event", "COMPLETED",
+      new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+      new Date(Date.now() - 2 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000), 4, 4
+    );
     await createEvent(
       organiser.id, "Draft Event", "DRAFT",
       new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), new Date(Date.now() + 2 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000), 5, 5
@@ -116,6 +122,8 @@ if (enabled) describe("dashboard, event completion, and user administration (Pos
     };
     assert.ok(adminDashboard.summary.total_users >= 5);
     assert.equal(adminDashboard.summary.total_events >= 3, true);
+    const adminCompletedCount = await pool.query("SELECT COUNT(*)::int AS count FROM events WHERE status = 'COMPLETED'");
+    assert.equal(adminDashboard.summary.completed_events, adminCompletedCount.rows[0].count);
     assert.equal(adminDashboard.summary.confirmed_bookings >= 2, true);
     assert.equal(adminDashboard.summary.cancelled_bookings >= 1, true);
     assert.equal(adminDashboard.summary.available_seats >= 3, true);
@@ -130,13 +138,15 @@ if (enabled) describe("dashboard, event completion, and user administration (Pos
       eventStats: Array<{ event_id: number; active_registrations: number; cancellations: number; utilisation_percent: number }>;
       recentParticipants: Array<{ email: string }>;
     };
-    assert.equal(organiserDashboard.summary.my_total_events, 2);
+    assert.equal(organiserDashboard.summary.my_total_events, 3);
+    assert.equal(organiserDashboard.summary.my_completed_events, 1);
     assert.equal(organiserDashboard.summary.total_registrations, 3);
     assert.equal(organiserDashboard.summary.confirmed_bookings, 2);
     assert.equal(organiserDashboard.summary.cancelled_bookings, 1);
     assert.equal(organiserDashboard.summary.occupied_seats, 2);
-    assert.equal(organiserDashboard.eventStats.length, 2);
+    assert.equal(organiserDashboard.eventStats.length, 3);
     assert.equal(organiserDashboard.eventStats.some((event) => Number(event.event_id) === pastEventId), true);
+    assert.equal(organiserDashboard.eventStats.some((event) => Number(event.event_id) === completedEventId), true);
     assert.equal(organiserDashboard.eventStats.some((event) => Number(event.event_id) === futureEventId), false);
     assert.equal(organiserDashboard.eventStats.find((event) => Number(event.event_id) === pastEventId)?.utilisation_percent, 50);
     assert.ok(organiserDashboard.recentParticipants.every((person) =>
@@ -175,6 +185,7 @@ if (enabled) describe("dashboard, event completion, and user administration (Pos
       recentParticipants: Array<{ email: string }>;
     };
     assert.equal(otherOrganizerData.summary.total_registrations, 0);
+    assert.equal(otherOrganizerData.summary.my_completed_events, 0);
     assert.equal(otherOrganizerData.recentParticipants.length, 0);
   });
 
@@ -200,6 +211,19 @@ if (enabled) describe("dashboard, event completion, and user administration (Pos
     assert.equal((await request(`/api/events/${pastEventId}/registrations`, participant, "PARTICIPANT", { method: "POST" })).status, 404);
     assert.equal((await request(`/api/events/${futureOwnedId}/complete`, admin, "SUPER_ADMIN", { method: "POST" })).status, 409);
 
+    const updatedAdminDashboard = await request("/api/dashboard/admin", admin, "SUPER_ADMIN");
+    const updatedAdminSummary = await updatedAdminDashboard.json() as { summary: Record<string, number> };
+    const completedCount = await pool.query("SELECT COUNT(*)::int AS count FROM events WHERE status = 'COMPLETED'");
+    assert.equal(updatedAdminSummary.summary.completed_events, completedCount.rows[0].count);
+
+    const updatedOrganiserDashboard = await request("/api/dashboard/organiser", organiser, "ORGANISER");
+    const updatedOrganiserSummary = await updatedOrganiserDashboard.json() as { summary: Record<string, number> };
+    const ownedCompletedCount = await pool.query(
+      "SELECT COUNT(*)::int AS count FROM events WHERE organiser_id = $1 AND status = 'COMPLETED'",
+      [organiser.id]
+    );
+    assert.equal(updatedOrganiserSummary.summary.my_completed_events, ownedCompletedCount.rows[0].count);
+
     const filteredReports = await request("/api/admin/reports?status=COMPLETED", admin, "SUPER_ADMIN");
     assert.equal(filteredReports.status, 200);
     const filteredBody = await filteredReports.json() as { reports: Array<{ status: string }> };
@@ -208,7 +232,24 @@ if (enabled) describe("dashboard, event completion, and user administration (Pos
     assert.equal((await request("/api/admin/reports?status=NOT_A_STATUS", admin, "SUPER_ADMIN")).status, 400);
     const filteredCsv = await request("/api/admin/reports.csv?status=COMPLETED", admin, "SUPER_ADMIN");
     assert.equal(filteredCsv.status, 200);
-    assert.match(await filteredCsv.text(), /"COMPLETED"/);
+    const reportCsv = await filteredCsv.text();
+    assert.ok(reportCsv.startsWith('"event_id","title","status","capacity","seats_available","active_registrations","cancellations","utilisation_percent"'));
+    assert.match(reportCsv, /"Past Published Event","COMPLETED"/);
+
+    const attendees = await request(`/api/events/${pastEventId}/registrations`, organiser, "ORGANISER");
+    assert.equal(attendees.status, 200);
+    const attendeeBody = await attendees.json() as { registrations: Array<{ email: string }> };
+    assert.equal(attendeeBody.registrations.length, 3);
+    assert.ok(attendeeBody.registrations.every((row) => [participant.email, otherParticipant.email].includes(row.email)));
+
+    const attendeeCsvResponse = await request(`/api/events/${pastEventId}/registrations.csv`, organiser, "ORGANISER");
+    assert.equal(attendeeCsvResponse.status, 200);
+    const attendeeCsv = await attendeeCsvResponse.text();
+    assert.ok(attendeeCsv.startsWith('"id","user_id","name","email","status","booked_at","cancelled_at"'));
+    assert.ok(attendeeCsv.includes(`"${participant.email}"`));
+
+    assert.equal((await request(`/api/events/${pastEventId}/registrations`, secondOrganiser, "ORGANISER")).status, 403);
+    assert.equal((await request(`/api/events/${pastEventId}/registrations.csv`, secondOrganiser, "ORGANISER")).status, 403);
   });
 
   it("filters safe user records and invalidates sessions on password reset and access changes", async () => {
