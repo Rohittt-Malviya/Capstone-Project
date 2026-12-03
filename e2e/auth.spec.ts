@@ -3,7 +3,7 @@ import { adminCredentials, login } from "./helpers";
 
 test("valid login, logout, and protected access after logout", async ({ page }) => {
   await login(page, adminCredentials.email, adminCredentials.password);
-  await expect(page.getByText("super admin")).toBeVisible();
+  await expect(page.getByText("super admin", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: /Make room for/ })).toBeVisible();
   await page.reload();

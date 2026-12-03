@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, downloadCsv, setAccessToken, type EventItem, type User } from "./api.js";
+import Dashboard from "./Dashboard.js";
+import UserManagement from "./UserManagement.js";
 
 type Registration = {
   id: number;
@@ -45,8 +47,9 @@ export default function App() {
   const [reports, setReports] = useState<Report[]>([]);
   const [attendees, setAttendees] = useState<{ eventId: number; title: string; rows: Attendee[] } | null>(null);
   const [editingEvent, setEditingEvent] = useState<EventItem | null>(null);
-  const [tab, setTab] = useState("events");
+  const [tab, setTab] = useState("dashboard");
   const [search, setSearch] = useState("");
+  const [reportFilters, setReportFilters] = useState({ from: "", to: "", status: "" });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -61,10 +64,15 @@ export default function App() {
     setBookings(result.registrations);
   }, []);
 
-  const loadReports = useCallback(async () => {
-    const result = await api<{ reports: Report[] }>("/api/admin/reports");
+  const loadReports = useCallback(async (filters = reportFilters) => {
+    const params = new URLSearchParams();
+    if (filters.from) params.set("from", new Date(filters.from).toISOString());
+    if (filters.to) params.set("to", new Date(filters.to).toISOString());
+    if (filters.status) params.set("status", filters.status);
+    const query = params.toString();
+    const result = await api<{ reports: Report[] }>(`/api/admin/reports${query ? `?${query}` : ""}`);
     setReports(result.reports);
-  }, []);
+  }, [reportFilters]);
 
   const loadUser = useCallback(async () => {
     try {
@@ -105,6 +113,7 @@ export default function App() {
         body: JSON.stringify({ email: values.email, password: values.password })
       }, false);
       setAccessToken(result.accessToken);
+      setTab("dashboard");
       setUser(result.user);
     } catch (error) {
       setMessage((error as Error).message);
@@ -139,6 +148,7 @@ export default function App() {
     await api("/api/auth/logout", { method: "POST" }, false);
     setAccessToken(null);
     setUser(null);
+    setTab("dashboard");
     setEvents([]);
     setBookings([]);
   }
@@ -287,26 +297,37 @@ export default function App() {
         <div className="hero-decoration">✳</div>
       </section>
       <nav className="tabs">
+        <button className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}>Dashboard</button>
         <button className={tab === "events" ? "active" : ""} onClick={() => setTab("events")}>{user.role === "PARTICIPANT" ? "Explore events" : "Manage events"}</button>
         {user.role === "PARTICIPANT" && <button className={tab === "bookings" ? "active" : ""} onClick={() => setTab("bookings")}>My bookings</button>}
         {user.role !== "PARTICIPANT" && <button className={tab === "create" ? "active" : ""} onClick={() => setTab("create")}>Create event</button>}
         {user.role === "SUPER_ADMIN" && <button className={tab === "reports" ? "active" : ""} onClick={() => setTab("reports")}>Reports</button>}
-        {user.role === "SUPER_ADMIN" && <button className={tab === "organisers" ? "active" : ""} onClick={() => setTab("organisers")}>Organisers</button>}
+        {user.role === "SUPER_ADMIN" && <button className={tab === "users" ? "active" : ""} onClick={() => setTab("users")}>Users</button>}
       </nav>
       {message && <div className="notice">{message}<button className="quiet" onClick={() => setMessage("")}>Dismiss</button></div>}
+      {tab === "dashboard" && <Dashboard role={user.role} onNavigate={setTab} />}
       {tab === "events" && <>
         <div className="section-heading"><div><p className="eyebrow">{user.role === "PARTICIPANT" ? "CURATED FOR YOU" : "YOUR WORKSPACE"}</p><h2>{user.role === "PARTICIPANT" ? "Upcoming events" : "Your events"}</h2></div><input className="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search events" /></div>
         {(user.role === "ORGANISER" || user.role === "SUPER_ADMIN") && <p className="muted">Create an event from the tab above, then publish it when it's ready.</p>}
         {visibleEvents.length ? <div className="event-grid">{visibleEvents.map((event) => <article className="event-card" key={event.id}>
           <div className="card-art"><span>{new Date(event.starts_at).toLocaleDateString(undefined, { month: "short" }).toUpperCase()}</span><strong>{new Date(event.starts_at).getDate()}</strong><b>{event.status}</b></div>
           <div className="card-body"><div className="meta">{formatDate(event.starts_at)} · {event.venue}</div><h3>{event.title}</h3><p>{event.description || "A great event is waiting to happen."}</p><div className="card-footer"><span>{event.seats_available} seats left</span>
-            {user.role === "PARTICIPANT" && <button disabled={busy || event.seats_available === 0} onClick={() => void action(() => api(`/api/events/${event.id}/registrations`, { method: "POST" }), "You're booked. See you there!")}>Book a seat</button>}
+            {user.role === "PARTICIPANT" && <button disabled={busy || event.seats_available === 0 || new Date(event.ends_at).getTime() <= Date.now()} onClick={() => void action(() => api(`/api/events/${event.id}/registrations`, { method: "POST" }), "You're booked. See you there!")}>{new Date(event.ends_at).getTime() <= Date.now() ? "Event ended" : "Book a seat"}</button>}
             {(user.role === "ORGANISER" || user.role === "SUPER_ADMIN") && <span className="event-actions">
               <button className="secondary" disabled={busy} onClick={() => void showAttendees(event)}>Attendees</button>
               {event.status === "DRAFT" && <button className="secondary" disabled={busy} onClick={() => setEditingEvent(event)}>Edit</button>}
               {event.status === "DRAFT" && <button disabled={busy} onClick={() => void action(() => api(`/api/events/${event.id}/publish`, { method: "POST" }), "Event published.")}>Publish</button>}
               {event.status === "PUBLISHED" && <button className="secondary" disabled={busy} onClick={() => void action(() => api(`/api/events/${event.id}/unpublish`, { method: "POST" }), "Event moved back to draft.")}>Unpublish</button>}
-              {["DRAFT", "PUBLISHED"].includes(event.status) && <button className="danger" disabled={busy} onClick={() => void action(() => api(`/api/events/${event.id}/cancel`, { method: "POST" }), "Event cancelled.")}>Cancel</button>}
+              {event.status === "PUBLISHED" && new Date(event.ends_at).getTime() <= Date.now() && <button className="secondary" disabled={busy} onClick={() => {
+                if (window.confirm(`Mark "${event.title}" as completed? This event cannot be reopened.`)) {
+                  void action(() => api(`/api/events/${event.id}/complete`, { method: "POST" }), "Event marked completed.");
+                }
+              }}>Complete</button>}
+              {["DRAFT", "PUBLISHED"].includes(event.status) && <button className="danger" disabled={busy} onClick={() => {
+                if (window.confirm(`Cancel "${event.title}" and cancel its active bookings?`)) {
+                  void action(() => api(`/api/events/${event.id}/cancel`, { method: "POST" }), "Event cancelled.");
+                }
+              }}>Cancel</button>}
             </span>}
           </div></div>
         </article>)}</div> : <div className="empty"><div>◌</div><h3>No events found</h3><p>Try a different search or check back later.</p></div>}
@@ -320,29 +341,40 @@ export default function App() {
           <button disabled={busy}>Save draft</button>
         </form>
       </section>}
-      {tab === "organisers" && <section className="form-panel"><p className="eyebrow">GROW THE COMMUNITY</p><h2>Create an organiser account</h2><p className="muted">Organisers can create and manage events, and view registrations for events they own.</p>
-        <form className="event-form" onSubmit={(event) => {
-          event.preventDefault();
-          const form = event.currentTarget;
-          const fields = Object.fromEntries(new FormData(form));
-          void action(async () => {
-            await api("/api/admin/organisers", {
-              method: "POST",
-              body: JSON.stringify({ name: fields.name, email: fields.email, password: fields.password })
-            });
-            form.reset();
-          }, "Organiser account created.");
-        }}>
-          <label>Full name<input name="name" required maxLength={120} autoComplete="name" /></label>
-          <label>Email<input name="email" type="email" required maxLength={254} autoComplete="email" /></label>
-          <label>Temporary password<input name="password" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
-          <button disabled={busy}>Create organiser</button>
-        </form>
-      </section>}
+      {tab === "users" && user.role === "SUPER_ADMIN" && <UserManagement currentUserId={user.id} />}
       {tab === "bookings" && <section><div className="section-heading"><div><p className="eyebrow">YOUR PLANS</p><h2>My bookings</h2></div></div>
-        {bookings.length ? <div className="table-wrap"><table><thead><tr><th>Event</th><th>Venue</th><th>Date</th><th>Status</th><th></th></tr></thead><tbody>{bookings.map((booking) => <tr key={booking.id}><td>{booking.title}</td><td>{booking.venue}</td><td>{formatDate(booking.starts_at)}</td><td><span className={`status ${booking.status.toLowerCase()}`}>{booking.status}</span></td><td>{booking.status === "BOOKED" && <button className="secondary" disabled={busy} onClick={() => void action(() => api(`/api/registrations/${booking.id}/cancel`, { method: "POST" }), "Booking cancelled.")}>Cancel booking</button>}</td></tr>)}</tbody></table></div> : <div className="empty"><div>◌</div><h3>No bookings yet</h3><p>Your next memory starts with a seat.</p><button onClick={() => setTab("events")}>Explore events</button></div>}
+        {bookings.length ? <div className="table-wrap"><table><thead><tr><th>Event</th><th>Venue</th><th>Date</th><th>Status</th><th></th></tr></thead><tbody>{bookings.map((booking) => <tr key={booking.id}><td>{booking.title}</td><td>{booking.venue}</td><td>{formatDate(booking.starts_at)}</td><td><span className={`status ${booking.status.toLowerCase()}`}>{booking.status}</span></td><td>{booking.status === "BOOKED" && <button className="secondary" disabled={busy} onClick={() => {
+          if (window.confirm(`Cancel your booking for "${booking.title}"?`)) {
+            void action(() => api(`/api/registrations/${booking.id}/cancel`, { method: "POST" }), "Booking cancelled.");
+          }
+        }}>Cancel booking</button>}</td></tr>)}</tbody></table></div> : <div className="empty"><div>◌</div><h3>No bookings yet</h3><p>Your next memory starts with a seat.</p><button onClick={() => setTab("events")}>Explore events</button></div>}
       </section>}
-      {tab === "reports" && <section><div className="section-heading"><div><p className="eyebrow">THE BIG PICTURE</p><h2>Event reports</h2></div><button className="secondary" disabled={busy} onClick={() => void action(() => downloadCsv("/api/admin/reports.csv"), "Report downloaded.")}>Export CSV</button></div><div className="table-wrap"><table><thead><tr><th>Event</th><th>Status</th><th>Bookings</th><th>Cancellations</th><th>Seats left</th><th>Utilisation</th></tr></thead><tbody>{reports.map((report) => <tr key={report.event_id}><td>{report.title}</td><td>{report.status}</td><td>{report.active_registrations}</td><td>{report.cancellations}</td><td>{report.seats_available} / {report.capacity}</td><td><div className="util"><span style={{ width: `${report.utilisation_percent}%` }} /></div>{report.utilisation_percent}%</td></tr>)}</tbody></table></div></section>}
+      {tab === "reports" && <section>
+        <div className="section-heading"><div><p className="eyebrow">THE BIG PICTURE</p><h2>Event reports</h2></div></div>
+        <form className="report-filters" onSubmit={(event) => {
+          event.preventDefault();
+          void loadReports(reportFilters).catch((error: Error) => setMessage(error.message));
+        }}>
+          <label>Starts from<input type="datetime-local" value={reportFilters.from} onChange={(event) => setReportFilters({ ...reportFilters, from: event.target.value })} /></label>
+          <label>Starts to<input type="datetime-local" value={reportFilters.to} onChange={(event) => setReportFilters({ ...reportFilters, to: event.target.value })} /></label>
+          <label>Status<select value={reportFilters.status} onChange={(event) => setReportFilters({ ...reportFilters, status: event.target.value })}><option value="">All statuses</option><option value="DRAFT">Draft</option><option value="PUBLISHED">Published</option><option value="CANCELLED">Cancelled</option><option value="COMPLETED">Completed</option></select></label>
+          <button type="submit" disabled={busy}>Apply filters</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => {
+            const cleared = { from: "", to: "", status: "" };
+            setReportFilters(cleared);
+            void loadReports(cleared).catch((error: Error) => setMessage(error.message));
+          }}>Clear</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => {
+            const params = new URLSearchParams();
+            if (reportFilters.from) params.set("from", new Date(reportFilters.from).toISOString());
+            if (reportFilters.to) params.set("to", new Date(reportFilters.to).toISOString());
+            if (reportFilters.status) params.set("status", reportFilters.status);
+            void action(() => downloadCsv(`/api/admin/reports.csv${params.size ? `?${params.toString()}` : ""}`), "Report downloaded.");
+          }}>Export CSV</button>
+        </form>
+        <div className="table-wrap"><table><thead><tr><th>Event</th><th>Status</th><th>Bookings</th><th>Cancellations</th><th>Seats left</th><th>Utilisation</th></tr></thead><tbody>{reports.map((report) => <tr key={report.event_id}><td>{report.title}</td><td>{report.status}</td><td>{report.active_registrations}</td><td>{report.cancellations}</td><td>{report.seats_available} / {report.capacity}</td><td><div className="util"><span style={{ width: `${report.utilisation_percent}%` }} /></div>{report.utilisation_percent}%</td></tr>)}</tbody></table></div>
+        {!reports.length && <div className="empty"><h3>No matching events</h3><p>Change your filters or create an event.</p></div>}
+      </section>}
       {editingEvent && <div className="modal-backdrop" onMouseDown={(event) => {
         if (event.target === event.currentTarget) setEditingEvent(null);
       }}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="edit-event-title">

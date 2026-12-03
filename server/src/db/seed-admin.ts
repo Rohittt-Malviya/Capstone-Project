@@ -4,8 +4,8 @@ import { pool } from "./pool.js";
 
 const seedSchema = z.object({
   ADMIN_NAME: z.string().trim().min(1).max(120),
-  ADMIN_EMAIL: z.string().trim().email().transform((email) => email.toLowerCase()),
-  ADMIN_PASSWORD: z.string().min(12).refine((password) => password !== "change-this-password", "ADMIN_PASSWORD must be replaced")
+  ADMIN_EMAIL: z.string().trim().email().refine((email) => !email.endsWith("@example.invalid"), "ADMIN_EMAIL must be replaced").transform((email) => email.toLowerCase()),
+  ADMIN_PASSWORD: z.string().min(12).refine((password) => !password.startsWith("replace-with-"), "ADMIN_PASSWORD must be replaced")
 });
 
 const admin = seedSchema.parse(process.env);

@@ -26,6 +26,35 @@ test("admin creates, updates, and publishes an event", async ({ page }) => {
   await expect(updatedCard).toContainText("PUBLISHED");
 });
 
+test("event owner completes an ended event and cannot reopen it", async ({ page, request }) => {
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const token = await accessTokenFor(adminCredentials.email);
+  const created = await request.post("/api/events", {
+    headers: { authorization: `Bearer ${token}` },
+    data: {
+      title: `Ended E2E Event ${suffix}`,
+      description: "",
+      venue: "Completed Hall",
+      startsAt: "2025-01-01T10:00:00.000Z",
+      endsAt: "2025-01-01T12:00:00.000Z",
+      capacity: 5
+    }
+  });
+  expect(created.status()).toBe(201);
+  const body = await created.json() as { event: { id: number } };
+  expect((await request.post(`/api/events/${body.event.id}/publish`, {
+    headers: { authorization: `Bearer ${token}` }
+  })).status()).toBe(200);
+
+  await login(page, adminCredentials.email, adminCredentials.password);
+  const card = page.locator("article.event-card").filter({ hasText: `Ended E2E Event ${suffix}` });
+  await page.once("dialog", (dialog) => dialog.accept());
+  await card.getByRole("button", { name: "Complete" }).click();
+  await expect(page.getByText("Event marked completed.")).toBeVisible();
+  await expect(card).toContainText("COMPLETED");
+  await expect(card.getByRole("button", { name: "Publish" })).toHaveCount(0);
+});
+
 test("participant cannot access admin functionality", async ({ page, request }) => {
   await registerUser(page, "E2E Participant", "participant-e2e@example.com", "participant-password");
   await expect(page.getByRole("button", { name: "Create event" })).toHaveCount(0);
