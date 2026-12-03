@@ -84,6 +84,27 @@ paths:
           description: Current user
         "401":
           $ref: "#/components/responses/Error"
+  /auth/change-password:
+    post:
+      tags: [Authentication]
+      summary: Change the current user's password and invalidate existing sessions
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePassword"
+      responses:
+        "204":
+          description: Password changed
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
   /admin/organisers:
     post:
       tags: [Authentication]
@@ -100,6 +121,32 @@ paths:
         "201":
           description: Organiser account created
         "403":
+          $ref: "#/components/responses/Error"
+  /admin/users/{userId}/reset-password:
+    post:
+      tags: [Authentication]
+      summary: Set a user's temporary password (SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPassword"
+      responses:
+        "204":
+          description: Password reset; user must change it before accessing protected functionality
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
           $ref: "#/components/responses/Error"
   /events:
     get:
@@ -335,6 +382,17 @@ components:
       properties:
         email: { type: string, format: email }
         password: { type: string, minLength: 1, maxLength: 128 }
+    ChangePassword:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string, minLength: 1, maxLength: 128 }
+        newPassword: { type: string, minLength: 12, maxLength: 128 }
+    ResetPassword:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string, minLength: 12, maxLength: 128 }
     EventInput:
       type: object
       required: [title, venue, startsAt, endsAt, capacity]

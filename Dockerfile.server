@@ -12,5 +12,6 @@ COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/server/dist ./dist
 COPY --from=build /app/server/src/db/migrations ./dist/db/migrations
+USER node
 EXPOSE 4000
 CMD ["sh", "-c", "node dist/db/migrate.js && node dist/db/seed-admin.js && node dist/index.js"]
