@@ -1,6 +1,14 @@
-# XYZ Events
+# Digital Event Management System
 
-An event management system with role-based access for participants, organisers, and super admins. It includes a PostgreSQL-backed Express API and a React client.
+XYZ Events centralizes event publishing, participant registration, seat-capacity control, and reporting in a role-based web application. It replaces spreadsheet/email-based event workflows with a React client, a TypeScript/Express API, and PostgreSQL.
+
+## Architecture and technology
+
+- **Frontend:** React 18, TypeScript, and Vite.
+- **Backend:** Node.js 20, Express, TypeScript, Zod request validation, and JWT access/refresh tokens.
+- **Database:** PostgreSQL 16, SQL migrations, transactional booking/cancellation, and a partial unique index for active bookings.
+- **Deployment packaging:** Separate API and Nginx client Docker images; the client proxies `/api` to the API so refresh cookies remain same-origin.
+- **Automation:** GitHub Actions CI runs lint, unit/integration/E2E tests, builds the frontend and both container images. Azure deployment is a separate manual workflow.
 
 ## Requirements
 
@@ -24,9 +32,17 @@ If the API reports `password authentication failed for user "postgres"` after ch
 ## Roles and core behavior
 
 - Participants can browse published events, book available seats, cancel active registrations, and review their bookings.
-- Organisers can create and manage their own events. Draft events are editable; published events can be cancelled but not edited.
-- Super admins can manage all events and view SQL-generated event and registration reports.
+- Organisers can create and manage their own events, view event-specific registrations, and export attendee CSVs. Draft events are editable; published events can be completed only after their end time.
+- Super admins can manage all events and user accounts, view organization-wide dashboards, and export filtered event and registration reports.
+- Each role has a dashboard: Super Admin sees organization totals; Organisers see only their own event and participant data; Participants see only their own booking data and available events.
 - Booking and cancellation lock the event row in a database transaction. A partial unique index prevents duplicate active registrations, and seat availability is constrained at the database level.
+- Deactivating a user or resetting their password increments their token version, invalidating existing access and refresh sessions. The last active Super Admin cannot be deactivated.
+
+## Environment configuration
+
+Copy `.env.example` to `.env`, then replace every `replace-with-...` value before starting the API. The application rejects the sample JWT/admin placeholders; use a unique local database password, a JWT signing secret of at least 32 random characters, and an admin password of at least 12 characters. Keep `.env` local—`.gitignore` excludes it. Production credentials belong in managed secrets, not repository files.
+
+Required values are `DATABASE_URL`, `POSTGRES_PASSWORD`, `JWT_SECRET`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`. `CLIENT_ORIGIN`, `PORT`, `JWT_EXPIRES_IN`, and `ADMIN_NAME` have safe development defaults. `POSTGRES_PASSWORD` is passed separately to PostgreSQL by Compose; the API container receives it through `PGPASSWORD`.
 
 ## Commands
 
@@ -35,10 +51,12 @@ If the API reports `password authentication failed for user "postgres"` after ch
 | `npm run dev` | Run API and client in development |
 | `npm run build` | Build both applications |
 | `npm test` | Run server tests |
+| `npm --prefix server run test:integration` | Run PostgreSQL booking, dashboard, lifecycle, and user-management integration tests against `DATABASE_URL` ending in `_test` |
 | `npm run lint` | Lint both applications |
 | `npm run db:migrate` | Apply database migrations |
 | `npm run db:seed-admin` | Create or reconcile the configured super admin from environment variables |
 | `npm run test:e2e` | Run Playwright smoke tests against a dedicated test database |
+| `npm run test:e2e:install` | Install Chromium and its system dependencies |
 | `npm run test:e2e:report` | Open the generated Playwright HTML report |
 
 ### End-to-end tests
@@ -59,7 +77,11 @@ Install Chromium and its system dependencies with `npm run test:e2e:install`. CI
 
 Never commit `.env` files or production credentials. Deploy using managed secrets (for example Azure Key Vault) and federated GitHub Actions OIDC credentials.
 
-## Azure Container Apps
+## GitHub Actions
+
+`.github/workflows/ci.yml` runs for pull requests and pushes to `main`. It provisions PostgreSQL, applies migrations, runs lint/unit/integration/E2E checks, builds the frontend and API, and verifies both Dockerfiles. The CI workflow does not deploy.
+
+## Manual Azure Container Apps deployment
 
 The optional `.github/workflows/deploy-azure.yml` is manual-only (`workflow_dispatch`); it publishes both images to ACR and updates existing Container Apps only when explicitly run. Configure the `production` GitHub environment and its required reviewers, then add these repository variables: `AZURE_CONTAINER_REGISTRY` (ACR name), `AZURE_RESOURCE_GROUP`, `AZURE_API_CONTAINER_APP`, `AZURE_WEB_CONTAINER_APP`, `AZURE_API_UPSTREAM` (the API app's HTTPS URL), and `CLIENT_ORIGIN` (the web app's HTTPS origin). Add the OIDC secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID`.
 

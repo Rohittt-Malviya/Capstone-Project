@@ -9,6 +9,8 @@ tags:
   - name: Authentication
   - name: Events
   - name: Registrations
+  - name: Dashboard
+  - name: Users
   - name: Reports
 paths:
   /health:
@@ -148,6 +150,86 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /admin/users:
+    get:
+      tags: [Users]
+      summary: Search and filter user accounts without returning authentication secrets (SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: role
+          in: query
+          schema: { type: string, enum: [SUPER_ADMIN, ORGANISER, PARTICIPANT] }
+      responses:
+        "200":
+          description: Safe user profile records
+        "403":
+          $ref: "#/components/responses/Error"
+  /admin/users/{userId}/status:
+    patch:
+      tags: [Users]
+      summary: Activate or deactivate a user, invalidating their existing sessions (SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isActive]
+              properties:
+                isActive: { type: boolean }
+      responses:
+        "204":
+          description: User status updated
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /dashboard/admin:
+    get:
+      tags: [Dashboard]
+      summary: Get organization-wide user, event, booking, capacity, and recent activity data (SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Admin dashboard summary and recent records
+        "403":
+          $ref: "#/components/responses/Error"
+  /dashboard/organiser:
+    get:
+      tags: [Dashboard]
+      summary: Get dashboard metrics for the authenticated organiser's own events (ORGANISER)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Organiser-owned event and attendee statistics
+        "403":
+          $ref: "#/components/responses/Error"
+  /dashboard/participant:
+    get:
+      tags: [Dashboard]
+      summary: Get the authenticated participant's own booking summary (PARTICIPANT)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Participant-owned booking history and events to explore
+        "403":
+          $ref: "#/components/responses/Error"
   /events:
     get:
       tags: [Events]
@@ -258,6 +340,21 @@ paths:
       responses:
         "200":
           description: Event cancelled
+  /events/{eventId}/complete:
+    post:
+      tags: [Events]
+      summary: Complete an owned event after its end time (ORGANISER, SUPER_ADMIN)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/eventId"
+      responses:
+        "200":
+          description: Event completed
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
   /events/{eventId}/registrations:
     post:
       tags: [Registrations]
@@ -327,6 +424,10 @@ paths:
       summary: Get registration counts, cancellations, and seat utilisation (SUPER_ADMIN)
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/reportFrom"
+        - $ref: "#/components/parameters/reportTo"
+        - $ref: "#/components/parameters/reportStatus"
       responses:
         "200":
           description: SQL-generated event reports
@@ -338,6 +439,10 @@ paths:
       summary: Download SQL-generated reports as CSV (SUPER_ADMIN)
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/reportFrom"
+        - $ref: "#/components/parameters/reportTo"
+        - $ref: "#/components/parameters/reportStatus"
       responses:
         "200":
           description: CSV report download
@@ -361,6 +466,18 @@ components:
       in: path
       required: true
       schema: { type: integer, minimum: 1 }
+    reportFrom:
+      name: from
+      in: query
+      schema: { type: string, format: date-time }
+    reportTo:
+      name: to
+      in: query
+      schema: { type: string, format: date-time }
+    reportStatus:
+      name: status
+      in: query
+      schema: { type: string, enum: [DRAFT, PUBLISHED, CANCELLED, COMPLETED] }
   responses:
     Error:
       description: Error response

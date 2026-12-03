@@ -17,6 +17,20 @@ export const changePasswordSchema = z.object({
 export const resetPasswordSchema = z.object({
   password: z.string().min(12).max(128)
 });
+export const userListQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  role: z.enum(["SUPER_ADMIN", "ORGANISER", "PARTICIPANT"]).optional()
+});
+export const userStatusSchema = z.object({
+  isActive: z.boolean()
+});
+export const reportQuerySchema = z.object({
+  from: z.string().datetime().optional(),
+  to: z.string().datetime().optional(),
+  status: z.enum(["DRAFT", "PUBLISHED", "CANCELLED", "COMPLETED"]).optional()
+}).refine((query) => !query.from || !query.to || Date.parse(query.to) >= Date.parse(query.from), {
+  message: "to must be later than or equal to from"
+});
 export const eventSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(10000).default(""),

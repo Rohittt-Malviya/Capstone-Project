@@ -22,6 +22,11 @@ export async function login(page: Page, email: string, password: string) {
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByText("Sign out").waitFor();
+  const participant = await page.getByRole("button", { name: "Explore events", exact: true }).count();
+  await page.getByRole("navigation").getByRole("button", {
+    name: participant ? "Explore events" : "Manage events",
+    exact: true
+  }).click();
 }
 
 export async function apiLogin(request: APIRequestContext, email: string, password: string) {

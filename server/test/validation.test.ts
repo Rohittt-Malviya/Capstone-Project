@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { eventSchema, registrationSchema } from "../src/validation.js";
+import {
+  eventSchema,
+  registrationSchema,
+  reportQuerySchema,
+  userListQuerySchema,
+  userStatusSchema
+} from "../src/validation.js";
 
 describe("request validation", () => {
   it("rejects events that end before they start", () => {
@@ -29,5 +35,17 @@ describe("request validation", () => {
       password: "a-secure-password"
     });
     assert.equal("role" in parsed, false);
+  });
+
+  it("validates report filters and admin user-management query shapes", () => {
+    assert.equal(reportQuerySchema.safeParse({ status: "PUBLISHED" }).success, true);
+    assert.equal(reportQuerySchema.safeParse({
+      from: "2027-01-02T10:00:00.000Z",
+      to: "2027-01-01T10:00:00.000Z"
+    }).success, false);
+    assert.equal(userListQuerySchema.safeParse({ search: "events", role: "ORGANISER" }).success, true);
+    assert.equal(userListQuerySchema.safeParse({ role: "ROOT" }).success, false);
+    assert.equal(userStatusSchema.safeParse({ isActive: false }).success, true);
+    assert.equal(userStatusSchema.safeParse({ isActive: "false" }).success, false);
   });
 });

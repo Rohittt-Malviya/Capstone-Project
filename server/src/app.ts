@@ -17,7 +17,10 @@ import {
   idSchema,
   loginSchema,
   registrationSchema,
-  resetPasswordSchema
+  reportQuerySchema,
+  resetPasswordSchema,
+  userListQuerySchema,
+  userStatusSchema
 } from "./validation.js";
 import type { AuthUser } from "./types.js";
 
@@ -25,6 +28,10 @@ const app = express();
 const asyncRoute = (handler: express.RequestHandler): express.RequestHandler => (req, res, next) => {
   Promise.resolve(handler(req, res, next)).catch(next);
 };
+const authenticationRateLimit = () => rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: config.NODE_ENV === "test" ? 100 : 10
+});
 const authCookie = "xyz_refresh";
 const dummyPasswordHash = await bcrypt.hash("dummy-password-for-timing-parity", 12);
 
@@ -97,10 +104,30 @@ const adminReportQuery = `
          COUNT(r.id) FILTER (WHERE r.status = 'BOOKED')::int AS active_registrations,
          COUNT(r.id) FILTER (WHERE r.status = 'CANCELLED')::int AS cancellations,
          CASE WHEN e.capacity = 0 THEN 0
-              ELSE ROUND(100.0 * (e.capacity - e.seats_available) / e.capacity, 2)
+              ELSE ROUND(100.0 * (e.capacity - e.seats_available) / e.capacity, 2)::float
          END AS utilisation_percent
   FROM events e LEFT JOIN registrations r ON r.event_id = e.id
+  /*FILTERS*/
   GROUP BY e.id ORDER BY e.starts_at DESC`;
+
+function buildAdminReportQuery(query: z.infer<typeof reportQuerySchema>) {
+  const filters: string[] = [];
+  const values: unknown[] = [];
+  if (query.status) {
+    values.push(query.status);
+    filters.push(`e.status = $${values.length}`);
+  }
+  if (query.from) {
+    values.push(query.from);
+    filters.push(`e.starts_at >= $${values.length}`);
+  }
+  if (query.to) {
+    values.push(query.to);
+    filters.push(`e.starts_at <= $${values.length}`);
+  }
+  const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+  return { text: adminReportQuery.replace("/*FILTERS*/", where), values };
+}
 
 async function ownedEvent(eventId: number, user: AuthUser) {
   const result = await pool.query("SELECT * FROM events WHERE id = $1", [eventId]);
@@ -114,7 +141,154 @@ async function ownedEvent(eventId: number, user: AuthUser) {
 
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
-app.post("/api/auth/register", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), asyncRoute(async (req, res) => {
+app.get("/api/dashboard/admin", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (_req, res) => {
+  const [summary, eventStats, recentEvents, recentRegistrations, recentUsers] = await Promise.all([
+    pool.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM users) AS total_users,
+        (SELECT COUNT(*)::int FROM users WHERE role = 'PARTICIPANT') AS total_participants,
+        (SELECT COUNT(*)::int FROM users WHERE role = 'ORGANISER') AS total_organisers,
+        (SELECT COUNT(*)::int FROM events) AS total_events,
+        (SELECT COUNT(*)::int FROM events WHERE status = 'PUBLISHED') AS published_events,
+        (SELECT COUNT(*)::int FROM events WHERE status = 'DRAFT') AS draft_events,
+        (SELECT COUNT(*)::int FROM events WHERE status = 'CANCELLED') AS cancelled_events,
+        (SELECT COUNT(*)::int FROM registrations) AS total_bookings,
+        (SELECT COUNT(*)::int FROM registrations WHERE status = 'BOOKED') AS confirmed_bookings,
+        (SELECT COUNT(*)::int FROM registrations WHERE status = 'CANCELLED') AS cancelled_bookings,
+        (SELECT COALESCE(SUM(seats_available), 0)::int FROM events WHERE status = 'PUBLISHED') AS available_seats,
+        (SELECT COALESCE(SUM(capacity - seats_available), 0)::int FROM events WHERE status IN ('PUBLISHED', 'COMPLETED')) AS occupied_seats
+    `),
+    pool.query(adminReportQuery.replace("/*FILTERS*/", "")),
+    pool.query(`
+      SELECT e.id, e.title, e.status, e.starts_at, e.ends_at, e.capacity, e.seats_available,
+             u.name AS organiser_name
+      FROM events e JOIN users u ON u.id = e.organiser_id
+      ORDER BY e.created_at DESC LIMIT 6
+    `),
+    pool.query(`
+      SELECT r.id, r.status, r.booked_at, r.cancelled_at, u.name AS participant_name,
+             e.id AS event_id, e.title AS event_title
+      FROM registrations r
+      JOIN users u ON u.id = r.user_id
+      JOIN events e ON e.id = r.event_id
+      ORDER BY r.booked_at DESC LIMIT 8
+    `),
+    pool.query(`
+      SELECT id, name, role, created_at
+      FROM users
+      ORDER BY created_at DESC LIMIT 6
+    `)
+  ]);
+  res.json({
+    summary: summary.rows[0],
+    eventStats: eventStats.rows,
+    recentEvents: recentEvents.rows,
+    recentRegistrations: recentRegistrations.rows,
+    recentUsers: recentUsers.rows,
+    bookingStatusDistribution: {
+      confirmed: summary.rows[0].confirmed_bookings,
+      cancelled: summary.rows[0].cancelled_bookings
+    }
+  });
+}));
+
+app.get("/api/dashboard/organiser", authenticate, allowRoles("ORGANISER"), asyncRoute(async (req, res) => {
+  const organiserId = req.user!.id;
+  const [summary, eventStats, recentEvents, recentParticipants] = await Promise.all([
+    pool.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1) AS my_total_events,
+        (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1 AND status = 'PUBLISHED') AS my_published_events,
+        (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1 AND status = 'DRAFT') AS my_draft_events,
+        (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1 AND status = 'CANCELLED') AS my_cancelled_events,
+        (SELECT COUNT(*)::int FROM registrations r JOIN events e ON e.id = r.event_id WHERE e.organiser_id = $1) AS total_registrations,
+        (SELECT COUNT(*)::int FROM registrations r JOIN events e ON e.id = r.event_id WHERE e.organiser_id = $1 AND r.status = 'BOOKED') AS confirmed_bookings,
+        (SELECT COUNT(*)::int FROM registrations r JOIN events e ON e.id = r.event_id WHERE e.organiser_id = $1 AND r.status = 'CANCELLED') AS cancelled_bookings,
+        (SELECT COALESCE(SUM(seats_available), 0)::int FROM events WHERE organiser_id = $1 AND status = 'PUBLISHED') AS available_seats,
+        (SELECT COALESCE(SUM(capacity - seats_available), 0)::int FROM events WHERE organiser_id = $1 AND status IN ('PUBLISHED', 'COMPLETED')) AS occupied_seats
+    `, [organiserId]),
+    pool.query(`
+      SELECT e.id AS event_id, e.title, e.status, e.starts_at, e.ends_at, e.capacity, e.seats_available,
+             COUNT(r.id) FILTER (WHERE r.status = 'BOOKED')::int AS active_registrations,
+             COUNT(r.id) FILTER (WHERE r.status = 'CANCELLED')::int AS cancellations,
+             ROUND(100.0 * (e.capacity - e.seats_available) / e.capacity, 2)::float AS utilisation_percent
+      FROM events e LEFT JOIN registrations r ON r.event_id = e.id
+      WHERE e.organiser_id = $1
+      GROUP BY e.id ORDER BY e.starts_at ASC
+    `, [organiserId]),
+    pool.query(`
+      SELECT id, title, status, starts_at, ends_at, capacity, seats_available
+      FROM events WHERE organiser_id = $1
+      ORDER BY created_at DESC LIMIT 6
+    `, [organiserId]),
+    pool.query(`
+      SELECT participant_name, email, status, booked_at, event_title
+      FROM (
+        SELECT u.name AS participant_name, u.email, r.status, r.booked_at, e.title AS event_title,
+               ROW_NUMBER() OVER (PARTITION BY u.id ORDER BY r.booked_at DESC) AS recent_rank
+        FROM registrations r
+        JOIN users u ON u.id = r.user_id
+        JOIN events e ON e.id = r.event_id
+        WHERE e.organiser_id = $1
+      ) participants
+      WHERE recent_rank = 1
+      ORDER BY booked_at DESC LIMIT 8
+    `, [organiserId])
+  ]);
+  res.json({
+    summary: summary.rows[0],
+    eventStats: eventStats.rows,
+    recentEvents: recentEvents.rows,
+    upcomingEvents: eventStats.rows.filter((event) => event.status === "PUBLISHED" && new Date(event.starts_at).getTime() > Date.now()).slice(0, 6),
+    recentParticipants: recentParticipants.rows
+  });
+}));
+
+app.get("/api/dashboard/participant", authenticate, allowRoles("PARTICIPANT"), asyncRoute(async (req, res) => {
+  const participantId = req.user!.id;
+  const [summary, recentBookings, upcomingEvents, availableEvents] = await Promise.all([
+    pool.query(`
+      SELECT
+        COUNT(r.id)::int AS total_bookings,
+        COUNT(r.id) FILTER (WHERE r.status = 'BOOKED')::int AS confirmed_bookings,
+        COUNT(r.id) FILTER (WHERE r.status = 'CANCELLED')::int AS cancelled_bookings,
+        COUNT(DISTINCT e.id) FILTER (WHERE r.status = 'BOOKED' AND e.starts_at >= now())::int AS upcoming_events,
+        COUNT(DISTINCT e.id) FILTER (WHERE e.ends_at < now())::int AS past_events
+      FROM registrations r JOIN events e ON e.id = r.event_id
+      WHERE r.user_id = $1
+    `, [participantId]),
+    pool.query(`
+      SELECT r.id AS registration_id, r.status, r.booked_at, r.cancelled_at,
+             e.id AS event_id, e.title, e.venue, e.starts_at, e.ends_at, e.status AS event_status
+      FROM registrations r JOIN events e ON e.id = r.event_id
+      WHERE r.user_id = $1
+      ORDER BY r.booked_at DESC LIMIT 8
+    `, [participantId]),
+    pool.query(`
+      SELECT r.id AS registration_id, r.status AS booking_status, e.id AS event_id,
+             e.title, e.venue, e.starts_at, e.ends_at, e.seats_available
+      FROM registrations r JOIN events e ON e.id = r.event_id
+      WHERE r.user_id = $1 AND r.status = 'BOOKED' AND e.starts_at >= now()
+      ORDER BY e.starts_at ASC LIMIT 6
+    `, [participantId]),
+    pool.query(`
+      SELECT COUNT(*)::int AS available_events
+      FROM events e
+      WHERE e.status = 'PUBLISHED' AND e.starts_at >= now() AND e.seats_available > 0
+        AND NOT EXISTS (
+          SELECT 1 FROM registrations r
+          WHERE r.event_id = e.id AND r.user_id = $1 AND r.status = 'BOOKED'
+        )
+    `, [participantId])
+  ]);
+  res.json({
+    summary: { ...summary.rows[0], available_events: availableEvents.rows[0].available_events },
+    recentBookings: recentBookings.rows,
+    upcomingEvents: upcomingEvents.rows
+  });
+}));
+
+app.post("/api/auth/register", authenticationRateLimit(), asyncRoute(async (req, res) => {
   const input = registrationSchema.parse(req.body);
   const passwordHash = await bcrypt.hash(input.password, 12);
   try {
@@ -131,7 +305,7 @@ app.post("/api/auth/register", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }
   }
 }));
 
-app.post("/api/auth/login", rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), asyncRoute(async (req, res) => {
+app.post("/api/auth/login", authenticationRateLimit(), asyncRoute(async (req, res) => {
   const input = loginSchema.parse(req.body);
   const result = await pool.query(
     "SELECT id, name, email, role, password_hash, is_active, must_change_password, token_version FROM users WHERE lower(btrim(email)) = lower($1)",
@@ -239,6 +413,27 @@ app.post("/api/admin/organisers", authenticate, allowRoles("SUPER_ADMIN"), async
   }
 }));
 
+app.get("/api/admin/users", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const query = userListQuerySchema.parse(req.query);
+  const filters: string[] = [];
+  const values: unknown[] = [];
+  if (query.search) {
+    values.push(`%${query.search}%`);
+    filters.push(`(name ILIKE $${values.length} OR email ILIKE $${values.length})`);
+  }
+  if (query.role) {
+    values.push(query.role);
+    filters.push(`role = $${values.length}`);
+  }
+  const result = await pool.query(
+    `SELECT id, name, email, role, is_active, must_change_password, created_at
+     FROM users ${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}
+     ORDER BY created_at DESC, id DESC`,
+    values
+  );
+  res.json({ users: result.rows });
+}));
+
 app.post("/api/admin/users/:userId/reset-password", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
   const userId = idSchema.parse(req.params.userId);
   const input = resetPasswordSchema.parse(req.body);
@@ -252,6 +447,49 @@ app.post("/api/admin/users/:userId/reset-password", authenticate, allowRoles("SU
   );
   if (!result.rows[0]) throw new HttpError(404, "User not found");
   res.status(204).end();
+}));
+
+app.patch("/api/admin/users/:userId/status", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const userId = idSchema.parse(req.params.userId);
+  const { isActive } = userStatusSchema.parse(req.body);
+  if (!isActive && userId === Number(req.user!.id)) {
+    throw new HttpError(409, "You cannot deactivate your own account");
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(1739421, 2)");
+    const current = await client.query(
+      "SELECT id, role, is_active FROM users WHERE id = $1 FOR UPDATE",
+      [userId]
+    );
+    if (!current.rows[0]) throw new HttpError(404, "User not found");
+    if (current.rows[0].is_active === isActive) {
+      await client.query("COMMIT");
+      res.status(204).end();
+      return;
+    }
+    if (!isActive && current.rows[0].role === "SUPER_ADMIN") {
+      const activeAdmins = await client.query(
+        "SELECT COUNT(*)::int AS count FROM users WHERE role = 'SUPER_ADMIN' AND is_active = TRUE"
+      );
+      if (activeAdmins.rows[0].count <= 1) {
+        throw new HttpError(409, "The last active super admin cannot be deactivated");
+      }
+    }
+    await client.query(
+      "UPDATE users SET is_active = $1, token_version = token_version + 1 WHERE id = $2",
+      [isActive, userId]
+    );
+    await client.query("COMMIT");
+    res.status(204).end();
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }));
 
 app.get("/api/events", asyncRoute(async (req, res) => {
@@ -396,14 +634,46 @@ app.post("/api/events/:eventId/cancel", authenticate, allowRoles("ORGANISER", "S
   }
 }));
 
+app.post("/api/events/:eventId/complete", authenticate, allowRoles("ORGANISER", "SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const eventId = idSchema.parse(req.params.eventId);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query("SELECT * FROM events WHERE id = $1 FOR UPDATE", [eventId]);
+    const event = locked.rows[0];
+    if (!event) throw new HttpError(404, "Event not found");
+    if (req.user!.role !== "SUPER_ADMIN" && event.organiser_id !== req.user!.id) {
+      throw new HttpError(403, "You can only manage events you created");
+    }
+    if (event.status !== "PUBLISHED") {
+      throw new HttpError(409, "Only published events can be completed");
+    }
+    if (new Date(event.ends_at).getTime() > Date.now()) {
+      throw new HttpError(409, "An event cannot be completed before it has ended");
+    }
+    const result = await client.query(
+      "UPDATE events SET status = 'COMPLETED', updated_at = now() WHERE id = $1 RETURNING *",
+      [eventId]
+    );
+    await client.query("COMMIT");
+    res.json({ event: result.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}));
+
 app.post("/api/events/:eventId/registrations", authenticate, allowRoles("PARTICIPANT"), asyncRoute(async (req, res) => {
   const eventId = idSchema.parse(req.params.eventId);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const locked = await client.query("SELECT id, status, seats_available FROM events WHERE id = $1 FOR UPDATE", [eventId]);
+    const locked = await client.query("SELECT id, status, seats_available, ends_at FROM events WHERE id = $1 FOR UPDATE", [eventId]);
     const event = locked.rows[0];
     if (!event || event.status !== "PUBLISHED") throw new HttpError(404, "Published event not found");
+    if (new Date(event.ends_at).getTime() <= Date.now()) throw new HttpError(409, "This event has ended and cannot accept registrations");
     if (event.seats_available < 1) throw new HttpError(409, "No seats are available");
     await client.query("UPDATE events SET seats_available = seats_available - 1 WHERE id = $1", [eventId]);
     const registration = await client.query(
@@ -465,13 +735,17 @@ app.post("/api/registrations/:registrationId/cancel", authenticate, allowRoles("
   }
 }));
 
-app.get("/api/admin/reports", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (_req, res) => {
-  const result = await pool.query(adminReportQuery);
+app.get("/api/admin/reports", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const query = reportQuerySchema.parse(req.query);
+  const { text, values } = buildAdminReportQuery(query);
+  const result = await pool.query(text, values);
   res.json({ reports: result.rows });
 }));
 
-app.get("/api/admin/reports.csv", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (_req, res) => {
-  const result = await pool.query(adminReportQuery);
+app.get("/api/admin/reports.csv", authenticate, allowRoles("SUPER_ADMIN"), asyncRoute(async (req, res) => {
+  const query = reportQuerySchema.parse(req.query);
+  const { text, values } = buildAdminReportQuery(query);
+  const result = await pool.query(text, values);
   sendCsv(res, "event-reports.csv", [
     "event_id", "title", "status", "capacity", "seats_available", "active_registrations",
     "cancellations", "utilisation_percent"

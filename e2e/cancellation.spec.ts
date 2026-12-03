@@ -19,6 +19,7 @@ test("cancellation updates UI, persistence, capacity, and other-user authorizati
   await expect(page.getByText("You're booked. See you there!")).toBeVisible();
 
   await page.getByRole("button", { name: "My bookings" }).click();
+  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Cancel booking" }).click();
   await expect(page.getByText("Booking cancelled.")).toBeVisible();
   await expect(page.getByText("CANCELLED", { exact: true })).toBeVisible();
