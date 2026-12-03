@@ -309,10 +309,12 @@ export default function App() {
       {tab === "events" && <>
         <div className="section-heading"><div><p className="eyebrow">{user.role === "PARTICIPANT" ? "CURATED FOR YOU" : "YOUR WORKSPACE"}</p><h2>{user.role === "PARTICIPANT" ? "Upcoming events" : "Your events"}</h2></div><input className="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search events" /></div>
         {(user.role === "ORGANISER" || user.role === "SUPER_ADMIN") && <p className="muted">Create an event from the tab above, then publish it when it's ready.</p>}
-        {visibleEvents.length ? <div className="event-grid">{visibleEvents.map((event) => <article className="event-card" key={event.id}>
+        {visibleEvents.length ? <div className="event-grid">{visibleEvents.map((event) => {
+          const registrationClosed = new Date(event.starts_at).getTime() <= Date.now();
+          return <article className="event-card" key={event.id}>
           <div className="card-art"><span>{new Date(event.starts_at).toLocaleDateString(undefined, { month: "short" }).toUpperCase()}</span><strong>{new Date(event.starts_at).getDate()}</strong><b>{event.status}</b></div>
           <div className="card-body"><div className="meta">{formatDate(event.starts_at)} · {event.venue}</div><h3>{event.title}</h3><p>{event.description || "A great event is waiting to happen."}</p><div className="card-footer"><span>{event.seats_available} seats left</span>
-            {user.role === "PARTICIPANT" && <button disabled={busy || event.seats_available === 0 || new Date(event.ends_at).getTime() <= Date.now()} onClick={() => void action(() => api(`/api/events/${event.id}/registrations`, { method: "POST" }), "You're booked. See you there!")}>{new Date(event.ends_at).getTime() <= Date.now() ? "Event ended" : "Book a seat"}</button>}
+            {user.role === "PARTICIPANT" && <button disabled={busy || event.seats_available === 0 || registrationClosed} onClick={() => void action(() => api(`/api/events/${event.id}/registrations`, { method: "POST" }), "You're booked. See you there!")}>{registrationClosed ? "Registration closed" : "Book a seat"}</button>}
             {(user.role === "ORGANISER" || user.role === "SUPER_ADMIN") && <span className="event-actions">
               <button className="secondary" disabled={busy} onClick={() => void showAttendees(event)}>Attendees</button>
               {event.status === "DRAFT" && <button className="secondary" disabled={busy} onClick={() => setEditingEvent(event)}>Edit</button>}
@@ -330,7 +332,8 @@ export default function App() {
               }}>Cancel</button>}
             </span>}
           </div></div>
-        </article>)}</div> : <div className="empty"><div>◌</div><h3>No events found</h3><p>Try a different search or check back later.</p></div>}
+        </article>;
+        })}</div> : <div className="empty"><div>◌</div><h3>No events found</h3><p>Try a different search or check back later.</p></div>}
       </>}
       {tab === "create" && <section className="form-panel"><p className="eyebrow">START SOMETHING GOOD</p><h2>Create an event</h2><p className="muted">New events start as drafts. Publish when all the details are in place.</p>
         <form className="event-form" onSubmit={(event) => { event.preventDefault(); void createEvent(event.currentTarget); }}>

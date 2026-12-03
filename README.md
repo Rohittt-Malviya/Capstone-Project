@@ -21,9 +21,12 @@ XYZ Events centralizes event publishing, participant registration, seat-capacity
 2. Start PostgreSQL with `docker compose up -d db` (or configure `DATABASE_URL` for an existing database).
 3. Install the root, server, and client dependencies using the committed locks: `npm ci`, `(cd server && npm ci)`, and `(cd client && npm ci)`.
 4. Run `npm run db:migrate` and `npm run db:seed-admin`.
-5. Start both applications with `npm run dev`.
+5. To prepare all three roles and sample events, set the demo organiser/participant emails and passwords in `.env`, then run `npm run db:seed-demo`. This command is restricted to `NODE_ENV=development` and a database named `xyz_events` on `localhost` or `127.0.0.1`; it will refuse other targets.
+6. Start both applications with `npm run dev`.
 
 The API is available at `http://localhost:4000/api`; the client is at `http://localhost:5173`. API documentation is in `docs/openapi.yaml`.
+
+The demo seed creates a published event with an active participant booking, a draft event, a cancelled event with cancellation history, and a completed event. Use `ADMIN_EMAIL`/`ADMIN_PASSWORD`, `DEMO_ORGANISER_EMAIL`/`DEMO_ORGANISER_PASSWORD`, and `DEMO_PARTICIPANT_EMAIL`/`DEMO_PARTICIPANT_PASSWORD` to sign in as each role. Choose local-only passwords; never reuse production credentials.
 
 To run the production-shaped containers instead, copy `.env.example` to `.env`, replace the JWT and admin passwords, then run `docker compose up --build`. Open `http://localhost:8080`; Compose applies migrations and provisions the super admin from the configured environment. The API is reverse-proxied by the client container so refresh cookies remain same-origin. Compose passes `POSTGRES_PASSWORD` separately from `DATABASE_URL`, so passwords containing URL-reserved characters work without manual encoding.
 
@@ -31,7 +34,7 @@ If the API reports `password authentication failed for user "postgres"` after ch
 
 ## Roles and core behavior
 
-- Participants can browse published events, book available seats, cancel active registrations, and review their bookings.
+- Participants can browse published events, book available seats until an event starts, cancel active registrations, and review their bookings.
 - Organisers can create and manage their own events, view event-specific registrations, and export attendee CSVs. Draft events are editable; published events can be completed only after their end time.
 - Super admins can manage all events and user accounts, view organization-wide dashboards, and export filtered event and registration reports.
 - Each role has a dashboard: Super Admin sees organization totals; Organisers see only their own event and participant data; Participants see only their own booking data and available events.
@@ -55,6 +58,7 @@ Required values are `DATABASE_URL`, `POSTGRES_PASSWORD`, `JWT_SECRET`, `ADMIN_EM
 | `npm run lint` | Lint both applications |
 | `npm run db:migrate` | Apply database migrations |
 | `npm run db:seed-admin` | Create or reconcile the configured super admin from environment variables |
+| `npm run db:seed-demo` | Add local demo accounts, events in each lifecycle status, and a sample booking (development-only local `xyz_events` database) |
 | `npm run test:e2e` | Run Playwright smoke tests against a dedicated test database |
 | `npm run test:e2e:install` | Install Chromium and its system dependencies |
 | `npm run test:e2e:report` | Open the generated Playwright HTML report |

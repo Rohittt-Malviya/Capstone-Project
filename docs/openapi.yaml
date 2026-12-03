@@ -358,7 +358,7 @@ paths:
   /events/{eventId}/registrations:
     post:
       tags: [Registrations]
-      summary: Book one seat (PARTICIPANT)
+      summary: Book one seat before the event starts (PARTICIPANT)
       security:
         - bearerAuth: []
       parameters:
@@ -367,7 +367,11 @@ paths:
         "201":
           description: Registration created
         "409":
-          $ref: "#/components/responses/Error"
+          description: Registration is closed, duplicated, or the event has no available seats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     get:
       tags: [Registrations]
       summary: List event participants (event owner or SUPER_ADMIN)

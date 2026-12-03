@@ -61,3 +61,32 @@ test("two browser sessions cannot exceed a one-seat capacity", async ({ browser,
   await contextOne.close();
   await contextTwo.close();
 });
+
+test("registration closes when an event starts and the participant page fits mobile width", async ({ page, request }) => {
+  await apiRegister(request, "E2E Started Event User", "started-event@example.com", "started-event-password");
+  const adminToken = await accessTokenFor(adminCredentials.email);
+  const startsAt = new Date(Date.now() - 60_000).toISOString();
+  const endsAt = new Date(Date.now() + 60 * 60_000).toISOString();
+  const created = await request.post("/api/events", {
+    headers: { authorization: `Bearer ${adminToken}` },
+    data: {
+      title: "E2E Started Event",
+      description: "",
+      venue: "Test Hall",
+      startsAt,
+      endsAt,
+      capacity: 5,
+    },
+  });
+  expect(created.status()).toBe(201);
+  const body = await created.json() as { event: { id: number } };
+  expect((await request.post(`/api/events/${body.event.id}/publish`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  })).status()).toBe(200);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, "started-event@example.com", "started-event-password");
+  const card = page.locator("article.event-card").filter({ hasText: "E2E Started Event" });
+  await expect(card.getByRole("button", { name: "Registration closed" })).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

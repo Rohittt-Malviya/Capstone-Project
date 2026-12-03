@@ -9,39 +9,59 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
   const token = req.header("authorization")?.match(/^Bearer (.+)$/i)?.[1];
   if (!token) return next(new HttpError(401, "Authentication required"));
 
+  let subject: string;
+  let tokenRole: string;
+  let tokenVersion: number;
   try {
-    const claims = jwt.verify(token, config.JWT_SECRET);
+    const verified = jwt.verify(token, config.JWT_SECRET);
     if (
-      typeof claims === "string"
-      || claims.tokenType !== "access"
-      || !claims.sub
-      || !claims.email
-      || !claims.role
-      || !claims.name
-      || !Number.isInteger(claims.tokenVersion)
+      typeof verified === "string"
+      || verified.tokenType !== "access"
+      || !verified.sub
+      || !verified.email
+      || !verified.role
+      || !verified.name
+      || !Number.isInteger(verified.tokenVersion)
     ) {
       throw new HttpError(401, "Invalid access token");
     }
-    const result = await pool.query(
-      "SELECT id, name, email, role, is_active, must_change_password, token_version FROM users WHERE id = $1",
-      [claims.sub]
-    );
-    const current = result.rows[0];
-    if (!current || !current.is_active || current.role !== claims.role || current.token_version !== claims.tokenVersion) {
-      throw new HttpError(401, "Invalid or expired access token");
-    }
-    req.user = {
-      id: claims.sub,
-      name: current.name,
-      email: current.email,
-      role: current.role as Role,
-      mustChangePassword: current.must_change_password,
-      tokenVersion: current.token_version
-    };
-    return next();
+    subject = verified.sub;
+    tokenRole = verified.role;
+    tokenVersion = verified.tokenVersion;
   } catch {
     return next(new HttpError(401, "Invalid or expired access token"));
   }
+
+  let current: {
+    name: string;
+    email: string;
+    role: string;
+    is_active: boolean;
+    must_change_password: boolean;
+    token_version: number;
+  } | undefined;
+  try {
+    const result = await pool.query(
+      "SELECT id, name, email, role, is_active, must_change_password, token_version FROM users WHERE id = $1",
+      [subject]
+    );
+    current = result.rows[0];
+  } catch (error) {
+    return next(error);
+  }
+
+  if (!current || !current.is_active || current.role !== tokenRole || current.token_version !== tokenVersion) {
+    return next(new HttpError(401, "Invalid or expired access token"));
+  }
+  req.user = {
+    id: subject,
+    name: current.name,
+    email: current.email,
+    role: current.role as Role,
+    mustChangePassword: current.must_change_password,
+    tokenVersion: current.token_version
+  };
+  return next();
 }
 
 export function allowRoles(...roles: Role[]) {

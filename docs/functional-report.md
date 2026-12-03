@@ -5,6 +5,8 @@
 **Scope:** Dashboard completion, event lifecycle, user administration, reports, placeholder credential cleanup, and regressions.
 **Azure:** Not tested or deployed; deployment is intentionally owner-managed.
 
+> Historical report for the stated base/change set. It is not verification of later commits or the current working tree; use CI results tied to the exact commit being evaluated.
+
 ## Verification summary
 
 | Area | Result | Evidence |

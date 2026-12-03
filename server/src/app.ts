@@ -152,6 +152,7 @@ app.get("/api/dashboard/admin", authenticate, allowRoles("SUPER_ADMIN"), asyncRo
         (SELECT COUNT(*)::int FROM events WHERE status = 'PUBLISHED') AS published_events,
         (SELECT COUNT(*)::int FROM events WHERE status = 'DRAFT') AS draft_events,
         (SELECT COUNT(*)::int FROM events WHERE status = 'CANCELLED') AS cancelled_events,
+        (SELECT COUNT(*)::int FROM events WHERE status = 'COMPLETED') AS completed_events,
         (SELECT COUNT(*)::int FROM registrations) AS total_bookings,
         (SELECT COUNT(*)::int FROM registrations WHERE status = 'BOOKED') AS confirmed_bookings,
         (SELECT COUNT(*)::int FROM registrations WHERE status = 'CANCELLED') AS cancelled_bookings,
@@ -201,6 +202,7 @@ app.get("/api/dashboard/organiser", authenticate, allowRoles("ORGANISER"), async
         (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1 AND status = 'PUBLISHED') AS my_published_events,
         (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1 AND status = 'DRAFT') AS my_draft_events,
         (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1 AND status = 'CANCELLED') AS my_cancelled_events,
+        (SELECT COUNT(*)::int FROM events WHERE organiser_id = $1 AND status = 'COMPLETED') AS my_completed_events,
         (SELECT COUNT(*)::int FROM registrations r JOIN events e ON e.id = r.event_id WHERE e.organiser_id = $1) AS total_registrations,
         (SELECT COUNT(*)::int FROM registrations r JOIN events e ON e.id = r.event_id WHERE e.organiser_id = $1 AND r.status = 'BOOKED') AS confirmed_bookings,
         (SELECT COUNT(*)::int FROM registrations r JOIN events e ON e.id = r.event_id WHERE e.organiser_id = $1 AND r.status = 'CANCELLED') AS cancelled_bookings,
@@ -365,10 +367,37 @@ app.post("/api/auth/refresh", asyncRoute(async (req, res) => {
   res.json({ accessToken: tokens.accessToken, user: publicUser });
 }));
 
-app.post("/api/auth/logout", (_req, res) => {
+app.post("/api/auth/logout", asyncRoute(async (req, res) => {
   clearRefreshCookie(res);
+  const rawCookie = req.headers.cookie;
+  const refreshToken = rawCookie ? cookie.parse(rawCookie)[authCookie] : undefined;
+  const accessToken = req.header("authorization")?.match(/^Bearer (.+)$/i)?.[1];
+  for (const [token, expectedType] of [[refreshToken, "refresh"], [accessToken, "access"]] as const) {
+    if (!token) continue;
+    let claims: jwt.JwtPayload | undefined;
+    try {
+      const verified = jwt.verify(token, config.JWT_SECRET);
+      if (
+        typeof verified !== "string"
+        && verified.tokenType === expectedType
+        && verified.sub
+        && Number.isInteger(verified.tokenVersion)
+      ) {
+        claims = verified;
+      }
+    } catch {
+      continue;
+    }
+    if (claims) {
+      const revoked = await pool.query(
+        "UPDATE users SET token_version = token_version + 1 WHERE id = $1 AND token_version = $2",
+        [claims.sub, claims.tokenVersion]
+      );
+      if (revoked.rowCount) break;
+    }
+  }
   res.status(204).end();
-});
+}));
 
 app.get("/api/auth/me", authenticate, (req, res) => res.json({ user: req.user }));
 
@@ -670,10 +699,10 @@ app.post("/api/events/:eventId/registrations", authenticate, allowRoles("PARTICI
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const locked = await client.query("SELECT id, status, seats_available, ends_at FROM events WHERE id = $1 FOR UPDATE", [eventId]);
+    const locked = await client.query("SELECT id, status, seats_available, starts_at FROM events WHERE id = $1 FOR UPDATE", [eventId]);
     const event = locked.rows[0];
     if (!event || event.status !== "PUBLISHED") throw new HttpError(404, "Published event not found");
-    if (new Date(event.ends_at).getTime() <= Date.now()) throw new HttpError(409, "This event has ended and cannot accept registrations");
+    if (new Date(event.starts_at).getTime() <= Date.now()) throw new HttpError(409, "Registration has closed for this event");
     if (event.seats_available < 1) throw new HttpError(409, "No seats are available");
     await client.query("UPDATE events SET seats_available = seats_available - 1 WHERE id = $1", [eventId]);
     const registration = await client.query(
