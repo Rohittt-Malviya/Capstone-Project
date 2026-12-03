@@ -17,7 +17,9 @@ An event management system with role-based access for participants, organisers, 
 
 The API is available at `http://localhost:4000/api`; the client is at `http://localhost:5173`. API documentation is in `docs/openapi.yaml`.
 
-To run the production-shaped containers instead, copy `.env.example` to `.env`, replace the JWT and admin passwords, then run `docker compose up --build`. Open `http://localhost:8080`; Compose applies migrations and provisions the super admin from the configured environment. The API is reverse-proxied by the client container so refresh cookies remain same-origin.
+To run the production-shaped containers instead, copy `.env.example` to `.env`, replace the JWT and admin passwords, then run `docker compose up --build`. Open `http://localhost:8080`; Compose applies migrations and provisions the super admin from the configured environment. The API is reverse-proxied by the client container so refresh cookies remain same-origin. Compose passes `POSTGRES_PASSWORD` separately from `DATABASE_URL`, so passwords containing URL-reserved characters work without manual encoding.
+
+If the API reports `password authentication failed for user "postgres"` after changing `POSTGRES_PASSWORD`, note that PostgreSQL keeps its original password in the persistent `postgres-data` volume and does not apply the new value automatically. Use the original password in `.env`, or update the PostgreSQL role password in the existing database; do not remove the volume unless its data is disposable.
 
 ## Roles and core behavior
 

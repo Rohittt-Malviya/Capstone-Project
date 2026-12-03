@@ -20,7 +20,8 @@ services:
       dockerfile: Dockerfile.server
     environment:
       NODE_ENV: development
-      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/xyz_events
+      DATABASE_URL: postgres://postgres@db:5432/xyz_events
+      PGPASSWORD: ${POSTGRES_PASSWORD}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       JWT_EXPIRES_IN: 15m
       PORT: 4000
